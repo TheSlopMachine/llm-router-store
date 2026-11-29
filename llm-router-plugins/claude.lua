@@ -1,7 +1,7 @@
 --- @plugin Claude
 --- @author TheSlopMachine
---- @version 0.2.0
---- @plugin_api 1.8
+--- @version 0.2.2
+--- @plugin_api 1.9
 --- @description Claude models with an Anthropic API key or with your own Claude subscription. The subscription runs the official Claude Code in a container.
 --- @license MIT
 --- @allow_host api.anthropic.com
@@ -41,6 +41,7 @@ local PORT = 8080
 local STATE_SCOPE = "container"
 local FLOW_SCOPE = "sign_in"
 local STREAM_TIMEOUT_MS = 900000
+local COOLDOWN_SCOPE = "rate_limit"
 local DEFAULT_PARK_SECONDS = 60
 local DEAD_PARK_SECONDS = 3600
 local MAX_PARK_SECONDS = 90 * 24 * 3600
@@ -95,6 +96,49 @@ local function park(credential_entry, seconds, reason)
   seconds = math.min(math.max(math.floor(seconds or DEFAULT_PARK_SECONDS), 1), MAX_PARK_SECONDS)
   pcall(llm_router.credentials.park, credential_entry.id, seconds, reason)
   llm_router.log("warn", "credential parked", { cred_id = credential_entry.id, wait = seconds, reason = reason })
+end
+
+-- A rate limit binds to the credential and the model. It never parks the
+-- credential: a parked credential vanishes for every model. The cooldown
+-- lives in plugin storage with a TTL, and only requests for the same model
+-- skip the credential.
+local function cooldown_key(credential_entry, model_name)
+  return tostring(credential_entry.id) .. ":" .. tostring(model_name)
+end
+
+local function cool_down(credential_entry, model_name, seconds)
+  seconds = math.min(math.max(math.floor(seconds or DEFAULT_PARK_SECONDS), 1), MAX_PARK_SECONDS)
+  local stored, problem = pcall(llm_router.storage.set, COOLDOWN_SCOPE, cooldown_key(credential_entry, model_name),
+    { ["until"] = os.time() + seconds }, { ttl = seconds })
+  if not stored then
+    llm_router.log("error", "cooldown not stored", { cred_id = credential_entry.id, model = model_name, error = tostring(problem) })
+    return
+  end
+  llm_router.log("warn", "credential cooling down", { cred_id = credential_entry.id, model = model_name, wait = seconds })
+end
+
+-- Seconds left on the cooldown of this credential and model, or nil when free.
+local function cooldown_remaining(credential_entry, model_name)
+  local read, value = pcall(llm_router.storage.get, COOLDOWN_SCOPE, cooldown_key(credential_entry, model_name))
+  if not read or type(value) ~= "table" then return nil end
+  local remaining = (tonumber(value["until"]) or 0) - os.time()
+  if remaining > 0 then return remaining end
+  return nil
+end
+
+-- The credentials free for the model, and the shortest wait among the
+-- cooling ones (nil when none cools).
+local function available_for(model_name, credentials)
+  local free, shortest = {}, nil
+  for _, credential_entry in ipairs(credentials) do
+    local remaining = cooldown_remaining(credential_entry, model_name)
+    if remaining == nil then
+      table.insert(free, credential_entry)
+    elseif shortest == nil or remaining < shortest then
+      shortest = remaining
+    end
+  end
+  return free, shortest
 end
 
 -- A dead credential is disabled when the provider allows it, parked
@@ -506,7 +550,7 @@ end
 -- What a non-200 API answer means for the credential:
 --   "next": try the next credential after the action already taken.
 --   "fail": return the error.
-local function api_outcome(ctx, credential_entry, status, headers, body)
+local function api_outcome(ctx, request, credential_entry, status, headers, body)
   local decoded = decode(body) or {}
   local detail = type(decoded.error) == "table" and decoded.error or {}
   local message = "anthropic status " .. tostring(status) .. ": " .. tostring(detail.message or string.sub(body or "", 1, 500))
@@ -515,7 +559,7 @@ local function api_outcome(ctx, credential_entry, status, headers, body)
     return "next", { message = message, code = "auth_error", status = status }
   end
   if status == 429 then
-    park(credential_entry, tonumber((headers or {})["retry-after"]) or DEFAULT_PARK_SECONDS, "rate_limit")
+    cool_down(credential_entry, request.model_name, tonumber((headers or {})["retry-after"]))
     return "next", { message = message, code = "rate_limit", status = 429 }
   end
   if status == 402 then
@@ -555,7 +599,7 @@ local function api_complete(ctx, request, credentials)
     elseif response.status == 200 then
       return openai_response(json.decode(response.body), request), nil, false
     else
-      local outcome, failure = api_outcome(ctx, credential_entry, response.status, response.headers, response.body)
+      local outcome, failure = api_outcome(ctx, request, credential_entry, response.status, response.headers, response.body)
       if outcome == "fail" then return nil, failure, false end
       last_error = failure
     end
@@ -637,7 +681,7 @@ local function api_stream(ctx, request, credentials, emit)
       end,
     })
     if rejected ~= nil then
-      local outcome, failure = api_outcome(ctx, credential_entry, rejected.status, rejected.headers, rejected.body)
+      local outcome, failure = api_outcome(ctx, request, credential_entry, rejected.status, rejected.headers, rejected.body)
       if outcome == "fail" then return failure, false end
       last_error = failure
     elseif fault ~= nil and not started then
@@ -697,7 +741,7 @@ end
 
 -- Applies an account failure to the credentials of that slot. Returns true
 -- when the failure was about one account, so the next account may answer.
-local function account_failure(ctx, remaining, failure)
+local function account_failure(ctx, request, remaining, failure)
   local action = ACCOUNT_ACTIONS[failure.code or ""]
   if action == nil or type(failure.account) ~= "string" then return false end
   for index, credential_entry in ipairs(remaining) do
@@ -708,7 +752,11 @@ local function account_failure(ctx, remaining, failure)
         local wait = DEFAULT_PARK_SECONDS
         if failure.code == "billing" then wait = DEAD_PARK_SECONDS end
         if type(failure.reset_at) == "number" and failure.reset_at > os.time() then wait = failure.reset_at - os.time() end
-        park(credential_entry, wait, failure.code)
+        if failure.code == "rate_limit" then
+          cool_down(credential_entry, request.model_name, wait)
+        else
+          park(credential_entry, wait, failure.code)
+        end
       end
       table.remove(remaining, index)
       return true
@@ -736,7 +784,7 @@ local function subscription_complete(ctx, request, credentials)
     if status == 200 then return decoded, nil, false end
     local failure = bridge_failure(decoded, status)
     last_error = router_error(failure)
-    if not account_failure(ctx, remaining, failure) then
+    if not account_failure(ctx, request, remaining, failure) then
       return nil, last_error, FALL_THROUGH[failure.code or ""] == true
     end
   end
@@ -784,7 +832,7 @@ local function subscription_stream(ctx, request, credentials, emit)
     end
     if rejected ~= nil then
       last_error = router_error(rejected)
-      if not account_failure(ctx, remaining, rejected) then
+      if not account_failure(ctx, request, remaining, rejected) then
         return last_error, FALL_THROUGH[rejected.code or ""] == true
       end
     elseif fault ~= nil then
@@ -800,18 +848,21 @@ end
 
 -- Runs the two credential groups in the configured order. The second group
 -- runs only when the first one allows a fall-through and nothing streamed.
-local function serve(ctx, run_subscription, run_api)
+local function serve(ctx, request, run_subscription, run_api)
   local subscriptions, api_keys, api_first = ordered_credentials(ctx)
   local order = { { "subscription", subscriptions }, { "api_key", api_keys } }
   if api_first then order = { order[2], order[1] } end
   local last_error = nil
+  local shortest_wait = nil
   for _, group in ipairs(order) do
-    if #group[2] > 0 then
+    local free, wait = available_for(request.model_name, group[2])
+    if wait ~= nil and (shortest_wait == nil or wait < shortest_wait) then shortest_wait = wait end
+    if #free > 0 then
       local result, failure, fall_through
       if group[1] == "subscription" then
-        result, failure, fall_through = run_subscription(group[2])
+        result, failure, fall_through = run_subscription(free)
       else
-        result, failure, fall_through = run_api(group[2])
+        result, failure, fall_through = run_api(free)
       end
       if failure == nil then return result, nil end
       last_error = failure
@@ -820,6 +871,14 @@ local function serve(ctx, run_subscription, run_api)
     end
   end
   if last_error ~= nil then return nil, last_error end
+  if shortest_wait ~= nil then
+    return nil, {
+      message = "every Claude credential is rate limited for this model",
+      code = "rate_limit",
+      status = 429,
+      headers = { ["Retry-After"] = tostring(shortest_wait) },
+    }
+  end
   return nil, { message = "no Claude credential is usable", code = "auth_error", status = 401 }
 end
 
@@ -1207,17 +1266,17 @@ llm_router.register("claude", {
       end
     end
     if #cards == 0 and last_fault ~= nil then return nil, last_fault end
-    return cards, nil
+    return json.array(cards), nil
   end,
 
   complete = function(ctx, request)
-    return serve(ctx,
+    return serve(ctx, request,
       function(credentials) return subscription_complete(ctx, request, credentials) end,
       function(credentials) return api_complete(ctx, request, credentials) end)
   end,
 
   complete_stream = function(ctx, request, emit)
-    local _, failure = serve(ctx,
+    local _, failure = serve(ctx, request,
       function(credentials)
         local stream_failure, fall_through = subscription_stream(ctx, request, credentials, emit)
         return nil, stream_failure, fall_through
