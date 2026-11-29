@@ -1,6 +1,6 @@
 --- @plugin Claude
 --- @author TheSlopMachine
---- @version 0.2.2
+--- @version 0.3.0
 --- @plugin_api 1.9
 --- @description Claude models with an Anthropic API key or with your own Claude subscription. The subscription runs the official Claude Code in a container.
 --- @license MIT
@@ -11,7 +11,7 @@
 --- @allow_host platform.claude.com
 --- @allow_host console.anthropic.com
 --- @require_api docker
---- @docker.image ghcr.io/theslopmachine/llm-router-asterisk-bridge:v0.2.0@sha256:b990bf9ca8078917e0d2de37770b23649fa712315a5c8c49215b4d7ee0cc4343
+--- @docker.image ghcr.io/theslopmachine/asterisk-claude:v0.3.0
 --- @docker.memory_limit_mb 3072
 --- @docker.cpu_limit 2
 --- @docker.pids_limit 1024
@@ -24,21 +24,18 @@
 --   keeps one live Claude Code per conversation, so a continued
 --   conversation sends only its new messages. Client tools reach Claude
 --   Code through a relay MCP server; Claude Code has no tools of its own.
+--   The bridge moves to the next allowed account when one hits a limit.
 -- Credential data: { api_key } or { account, email }. The sign-in of a
 -- subscription account stays inside the container: the router holds only
 -- the account slot name.
 
-local docker = llm_router.docker
-
 local API_URL = "https://api.anthropic.com/v1"
 local API_VERSION = "2023-06-01"
-local IMAGE = "ghcr.io/theslopmachine/llm-router-asterisk-bridge:v0.2.0@sha256:b990bf9ca8078917e0d2de37770b23649fa712315a5c8c49215b4d7ee0cc4343"
+local IMAGE = "ghcr.io/theslopmachine/asterisk-claude:v0.3.0"
 -- Claude Code release the bridge installs. Every flag the bridge passes
 -- exists in this release.
 local CLAUDE_CODE_VERSION = "2.1.296"
-local KEY = "bridge"
-local PORT = 8080
-local STATE_SCOPE = "container"
+local BRIDGE_ENVIRONMENT = { ASTERISK_CLAUDE_VERSION = CLAUDE_CODE_VERSION }
 local FLOW_SCOPE = "sign_in"
 local STREAM_TIMEOUT_MS = 900000
 local COOLDOWN_SCOPE = "rate_limit"
@@ -205,25 +202,33 @@ local function tool_spec(tool)
   }
 end
 
--- ── Container ──
+-- ── Asterisk bridge ──
+-- This section is the same in claude.lua and codex.lua. Change both
+-- together. It needs IMAGE, BRIDGE_ENVIRONMENT, STREAM_TIMEOUT_MS,
+-- DEFAULT_PARK_SECONDS, DEAD_PARK_SECONDS, decode, tool_spec,
+-- is_empty_table, park, cool_down and retire.
 
-local function state_token()
-  local stored = llm_router.storage.get(STATE_SCOPE, "token")
+local docker = llm_router.docker
+local BRIDGE_KEY = "bridge"
+local BRIDGE_PORT = 8080
+local BRIDGE_SCOPE = "container"
+
+local function bridge_token()
+  local stored = llm_router.storage.get(BRIDGE_SCOPE, "token")
   if type(stored) ~= "string" or #stored < 32 then
     stored = llm_router.random_hex(32)
-    llm_router.storage.set(STATE_SCOPE, "token", stored)
+    llm_router.storage.set(BRIDGE_SCOPE, "token", stored)
   end
   return stored
 end
 
 local function container_spec()
+  local environment = { ASTERISK_TOKEN = bridge_token() }
+  for name, value in pairs(BRIDGE_ENVIRONMENT) do environment[name] = value end
   return {
     image = IMAGE,
-    ports = { PORT },
-    environment = {
-      ASTERISK_TOKEN = state_token(),
-      ASTERISK_CLAUDE_VERSION = CLAUDE_CODE_VERSION,
-    },
+    ports = { BRIDGE_PORT },
+    environment = environment,
     volumes = { ["bridge-data"] = "/data" },
     restart = "on_failure",
   }
@@ -235,7 +240,7 @@ end
 
 -- Creates, starts and waits for the container. Every step is idempotent.
 local function ensure_running(timeout_ms)
-  local status, fault = docker.ensure(KEY, container_spec())
+  local status, fault = docker.ensure(BRIDGE_KEY, container_spec())
   if fault ~= nil then return fault end
   if status.state == "preparing" then
     return {
@@ -244,15 +249,15 @@ local function ensure_running(timeout_ms)
     }
   end
   if status.state ~= "running" then
-    local _, start_fault = docker.start(KEY)
+    local _, start_fault = docker.start(BRIDGE_KEY)
     if start_fault ~= nil then return start_fault end
   end
-  local _, wait_fault = docker.wait(KEY, { port = PORT, timeout_ms = timeout_ms or 60000 })
+  local _, wait_fault = docker.wait(BRIDGE_KEY, { port = BRIDGE_PORT, timeout_ms = timeout_ms or 60000 })
   return wait_fault
 end
 
 local function bridge_headers()
-  return { authorization = "Bearer " .. state_token(), ["content-type"] = "application/json" }
+  return { authorization = "Bearer " .. bridge_token(), ["content-type"] = "application/json" }
 end
 
 -- Runs one call against the container and starts a stopped container once.
@@ -266,7 +271,7 @@ end
 
 local function bridge_call(method, path, body, timeout_ms)
   local response, fault = with_container(function()
-    local client = docker.open_http(KEY, PORT, { timeout_ms = timeout_ms or 60000 })
+    local client = docker.open_http(BRIDGE_KEY, BRIDGE_PORT, { timeout_ms = timeout_ms or 60000 })
     return client:request({ method = method, url = path, headers = bridge_headers(), body = body })
   end)
   if fault ~= nil then return nil, nil, fault end
@@ -278,13 +283,6 @@ local function bridge_failure(decoded, status)
   if type(decoded) == "table" and type(decoded.error) == "table" then return decoded.error end
   return { code = "upstream_error", message = "the bridge answered status " .. tostring(status) }
 end
-
--- Bridge codes that concern one account, with the action they take.
-local ACCOUNT_ACTIONS = {
-  rate_limit = "park",
-  billing = "park",
-  not_signed_in = "retire",
-}
 
 local function router_error(failure)
   local code = failure.code
@@ -302,6 +300,142 @@ local function router_error(failure)
   if code == "busy" or code == "overloaded" then return { message = message, code = "overloaded", status = 503 } end
   if code == "not_ready" then return { message = message, code = "server_error", status = 503 } end
   return { message = message, code = "upstream_error", status = 502 }
+end
+
+-- Codes after which another credential group may still answer.
+local FALL_THROUGH = {
+  busy = true, not_ready = true, overloaded = true, upstream_error = true,
+  rate_limit = true, billing = true, not_signed_in = true,
+}
+
+-- Applies the account failures the bridge reports to their credentials.
+-- The bridge already moved on to the next allowed account.
+local function apply_failures(ctx, request, failures, credentials)
+  if type(failures) ~= "table" then return end
+  for _, failure in ipairs(failures) do
+    for _, credential_entry in ipairs(credentials) do
+      if type(failure.account) == "string" and credential_entry.data.account == failure.account then
+        local wait = DEFAULT_PARK_SECONDS
+        if type(failure.reset_at) == "number" and failure.reset_at > os.time() then wait = failure.reset_at - os.time() end
+        if failure.code == "rate_limit" then
+          cool_down(credential_entry, request.model_name, wait)
+        elseif failure.code == "billing" then
+          park(credential_entry, math.max(wait, DEAD_PARK_SECONDS), "billing")
+        elseif failure.code == "not_signed_in" then
+          retire(ctx, credential_entry, "sign in again")
+        end
+      end
+    end
+  end
+end
+
+local function bridge_body(request, stream, credentials)
+  local messages = {}
+  for _, message in ipairs(request.messages or {}) do
+    local copy = {}
+    for key, value in pairs(message) do copy[key] = value end
+    if is_empty_table(copy.content) then copy.content = "" end
+    if is_empty_table(copy.tool_calls) then copy.tool_calls = nil end
+    table.insert(messages, copy)
+  end
+  local tools = nil
+  if type(request.tools) == "table" and #request.tools > 0 then
+    tools = {}
+    for _, tool in ipairs(request.tools) do
+      table.insert(tools, { type = "function", ["function"] = tool_spec(tool) })
+    end
+  end
+  local slots = {}
+  for _, credential_entry in ipairs(credentials) do table.insert(slots, credential_entry.data.account) end
+  return json.encode({
+    model = request.model_name,
+    messages = messages,
+    tools = tools,
+    tool_choice = request.tool_choice,
+    response_format = request.response_format,
+    reasoning_effort = request.reasoning_effort,
+    stream = stream or nil,
+    accounts = json.array(slots),
+  })
+end
+
+-- One chat completion through the bridge. Returns the response, or the
+-- failure and whether another credential group may answer.
+local function bridge_complete(ctx, request, credentials)
+  local decoded, status, fault = bridge_call("POST", "/v1/chat/completions", bridge_body(request, false, credentials), STREAM_TIMEOUT_MS)
+  if fault ~= nil then return nil, fault, true end
+  apply_failures(ctx, request, decoded.account_failures, credentials)
+  decoded.account_failures = nil
+  if status == 200 then return decoded, nil, false end
+  local failure = bridge_failure(decoded, status)
+  return nil, router_error(failure), FALL_THROUGH[failure.code or ""] == true
+end
+
+-- One streamed chat completion through the bridge. Returns the failure and
+-- whether another credential group may answer.
+local function bridge_stream(ctx, request, credentials, emit)
+  local rejected, stream_failure, failures = nil, nil, nil
+  local started = false
+  local body = bridge_body(request, true, credentials)
+  local _, fault = with_container(function()
+    local client = docker.open_http(BRIDGE_KEY, BRIDGE_PORT, { timeout_ms = STREAM_TIMEOUT_MS })
+    return client:stream({
+      method = "POST", url = "/v1/chat/completions", headers = bridge_headers(), body = body,
+      on_response = function(head)
+        if head.status ~= 200 then
+          local decoded = decode(head.body)
+          failures = type(decoded) == "table" and decoded.account_failures or nil
+          rejected = bridge_failure(decoded, head.status)
+          return router_error(rejected)
+        end
+      end,
+      on_line = function(line)
+        local data = string.match(line, "^data: (.*)$")
+        if data == nil or data == "[DONE]" then return end
+        local chunk = decode(data)
+        if chunk == nil then return end
+        if chunk.account_failures ~= nil then failures = chunk.account_failures end
+        if type(chunk.error) == "table" then
+          stream_failure = chunk.error
+          return
+        end
+        if (chunk.choices ~= nil and #chunk.choices > 0) or chunk.usage ~= nil then
+          started = true
+          emit(chunk)
+        end
+      end,
+    })
+  end)
+  apply_failures(ctx, request, failures, credentials)
+  local failure = stream_failure or rejected
+  if failure ~= nil then
+    return router_error(failure), not started and FALL_THROUGH[failure.code or ""] == true
+  end
+  if fault ~= nil then return fault, not started end
+  return nil, false
+end
+
+-- Lists the models the harness offers the accounts: the union over every
+-- account, since plans differ. Fails only when no account answers.
+local function bridge_models(credentials)
+  local slots = {}
+  for _, credential_entry in ipairs(credentials) do table.insert(slots, credential_entry.data.account) end
+  local decoded, status, fault = bridge_call("GET", "/models?accounts=" .. table.concat(slots, ","), nil, 120000)
+  if fault ~= nil then return nil, fault end
+  for _, failure in ipairs(decoded.account_failures or {}) do
+    llm_router.log("warn", "account model list failed", { account = failure.account, code = failure.code, error = failure.message })
+  end
+  if status ~= 200 then return nil, router_error(bridge_failure(decoded, status)) end
+  return decoded.models or {}, nil
+end
+
+-- Health of one subscription account.
+local function bridge_health(credential_entry)
+  local decoded, status, fault = bridge_call("GET", "/accounts/" .. credential_entry.data.account, nil, 60000)
+  if fault ~= nil then return { status = "unknown", message = fault.message } end
+  if status ~= 200 then return { status = "unknown", message = bridge_failure(decoded, status).message } end
+  if type(decoded.status) == "table" and decoded.status.signed_in == true then return { status = "healthy" } end
+  return { status = "unhealthy", message = "the account is not signed in: sign in again" }
 end
 
 -- ── Messages API: request ──
@@ -708,142 +842,6 @@ local function api_stream(ctx, request, credentials, emit)
   return last_error, true
 end
 
--- ── Subscription path ──
-
-local function bridge_body(request, stream, slots)
-  local messages = {}
-  for _, message in ipairs(request.messages or {}) do
-    local copy = {}
-    for key, value in pairs(message) do copy[key] = value end
-    if is_empty_table(copy.content) then copy.content = "" end
-    if is_empty_table(copy.tool_calls) then copy.tool_calls = nil end
-    table.insert(messages, copy)
-  end
-  local tools = nil
-  if type(request.tools) == "table" and #request.tools > 0 then
-    tools = {}
-    for _, tool in ipairs(request.tools) do
-      local spec = tool_spec(tool)
-      table.insert(tools, { type = "function", ["function"] = spec })
-    end
-  end
-  return json.encode({
-    model = request.model_name,
-    messages = messages,
-    tools = tools,
-    tool_choice = request.tool_choice,
-    response_format = request.response_format,
-    reasoning_effort = request.reasoning_effort,
-    stream = stream or nil,
-    accounts = json.array(slots),
-  })
-end
-
--- Applies an account failure to the credentials of that slot. Returns true
--- when the failure was about one account, so the next account may answer.
-local function account_failure(ctx, request, remaining, failure)
-  local action = ACCOUNT_ACTIONS[failure.code or ""]
-  if action == nil or type(failure.account) ~= "string" then return false end
-  for index, credential_entry in ipairs(remaining) do
-    if credential_entry.data.account == failure.account then
-      if action == "retire" then
-        retire(ctx, credential_entry, "sign in again")
-      else
-        local wait = DEFAULT_PARK_SECONDS
-        if failure.code == "billing" then wait = DEAD_PARK_SECONDS end
-        if type(failure.reset_at) == "number" and failure.reset_at > os.time() then wait = failure.reset_at - os.time() end
-        if failure.code == "rate_limit" then
-          cool_down(credential_entry, request.model_name, wait)
-        else
-          park(credential_entry, wait, failure.code)
-        end
-      end
-      table.remove(remaining, index)
-      return true
-    end
-  end
-  return false
-end
-
-local function slots_of(credentials)
-  local slots = {}
-  for _, credential_entry in ipairs(credentials) do table.insert(slots, credential_entry.data.account) end
-  return slots
-end
-
--- Codes after which an API key may still answer.
-local FALL_THROUGH = { busy = true, not_ready = true, overloaded = true, upstream_error = true }
-
-local function subscription_complete(ctx, request, credentials)
-  local remaining = {}
-  for _, credential_entry in ipairs(credentials) do table.insert(remaining, credential_entry) end
-  local last_error = nil
-  while #remaining > 0 do
-    local decoded, status, fault = bridge_call("POST", "/v1/chat/completions", bridge_body(request, false, slots_of(remaining)), STREAM_TIMEOUT_MS)
-    if fault ~= nil then return nil, fault, true end
-    if status == 200 then return decoded, nil, false end
-    local failure = bridge_failure(decoded, status)
-    last_error = router_error(failure)
-    if not account_failure(ctx, request, remaining, failure) then
-      return nil, last_error, FALL_THROUGH[failure.code or ""] == true
-    end
-  end
-  return nil, last_error, true
-end
-
-local function subscription_stream(ctx, request, credentials, emit)
-  local remaining = {}
-  for _, credential_entry in ipairs(credentials) do table.insert(remaining, credential_entry) end
-  local last_error = nil
-  while #remaining > 0 do
-    local rejected = nil
-    local stream_failure = nil
-    local started = false
-    local body = bridge_body(request, true, slots_of(remaining))
-    local _, fault = with_container(function()
-      local client = docker.open_http(KEY, PORT, { timeout_ms = STREAM_TIMEOUT_MS })
-      return client:stream({
-        method = "POST", url = "/v1/chat/completions", headers = bridge_headers(), body = body,
-        on_response = function(head)
-          if head.status ~= 200 then
-            rejected = bridge_failure(decode(head.body), head.status)
-            return router_error(rejected)
-          end
-        end,
-        on_line = function(line)
-          local data = string.match(line, "^data: (.*)$")
-          if data == nil or data == "[DONE]" then return end
-          local chunk = decode(data)
-          if chunk == nil then return end
-          if type(chunk.error) == "table" then
-            stream_failure = chunk.error
-            return
-          end
-          if (chunk.choices ~= nil and #chunk.choices > 0) or chunk.usage ~= nil then
-            started = true
-            emit(chunk)
-          end
-        end,
-      })
-    end)
-    if stream_failure ~= nil then
-      if started then return router_error(stream_failure), false end
-      rejected = stream_failure
-    end
-    if rejected ~= nil then
-      last_error = router_error(rejected)
-      if not account_failure(ctx, request, remaining, rejected) then
-        return last_error, FALL_THROUGH[rejected.code or ""] == true
-      end
-    elseif fault ~= nil then
-      return fault, not started
-    else
-      return nil, false
-    end
-  end
-  return last_error, true
-end
-
 -- ── Request entry ──
 
 -- Runs the two credential groups in the configured order. The second group
@@ -928,32 +926,6 @@ local function api_models(credential_entry)
   return cards, nil
 end
 
--- Lists the models Claude Code offers the subscription accounts: the union
--- over every account, since plans differ. Fails only when no account
--- answers.
-local function subscription_models(subscriptions)
-  local models, order, last_fault = {}, {}, nil
-  for _, credential_entry in ipairs(subscriptions) do
-    local decoded, status, fault = bridge_call("GET", "/accounts/" .. credential_entry.data.account .. "/models", nil, 90000)
-    if fault == nil and status ~= 200 then fault = router_error(bridge_failure(decoded, status)) end
-    if fault ~= nil then
-      last_fault = fault
-      llm_router.log("warn", "subscription model list failed", { cred_id = credential_entry.id, error = fault.message })
-    else
-      for _, model in ipairs(decoded.models or {}) do
-        if models[model.id] == nil then
-          models[model.id] = model
-          table.insert(order, model.id)
-        end
-      end
-    end
-  end
-  if #order == 0 and last_fault ~= nil then return nil, last_fault end
-  local listed = {}
-  for _, id in ipairs(order) do table.insert(listed, models[id]) end
-  return listed, nil
-end
-
 -- ── Sign-in wizard ──
 
 -- Device login signs in a subscription account. API keys use the plain
@@ -1028,9 +1000,11 @@ local function start_subscription(ctx)
     if failure.code == "not_ready" then return retry_page("claude.error.preparing", failure.message) end
     return retry_page("claude.error.sign_in_failed", failure.message)
   end
+  local url = type(decoded.prompt) == "table" and decoded.prompt.url or nil
+  if type(url) ~= "string" or url == "" then return retry_page("claude.error.sign_in_failed", "the bridge returned no sign-in link") end
   llm_router.storage.set(FLOW_SCOPE, ctx.flow_id, slot, { ttl = 1800 })
-  llm_router.storage.set(FLOW_SCOPE, ctx.flow_id .. ":url", decoded.url, { ttl = 1800 })
-  return code_page(decoded.url)
+  llm_router.storage.set(FLOW_SCOPE, ctx.flow_id .. ":url", url, { ttl = 1800 })
+  return code_page(url)
 end
 
 local function submit_code(ctx, values)
@@ -1064,15 +1038,6 @@ end
 
 -- ── Health ──
 
-local function subscription_health(credential_entry)
-  local decoded, status, fault = bridge_call("GET", "/accounts/" .. credential_entry.data.account, nil, 45000)
-  if fault ~= nil then return { status = "unknown", message = fault.message } end
-  if status ~= 200 then return { status = "unknown", message = bridge_failure(decoded, status).message } end
-  local account = decoded.status or {}
-  if account.logged_in == true and account.auth_method == "claude.ai" then return { status = "healthy" } end
-  return { status = "unhealthy", message = "the account is not signed in: sign in again" }
-end
-
 local function api_health(credential_entry)
   local client = llm_router.http_client({ timeout_ms = 15000 })
   local response, fault = client:request({ method = "GET", url = API_URL .. "/models?limit=1", headers = api_headers(credential_entry) })
@@ -1092,7 +1057,7 @@ local function probe_model(ctx, model_ref)
   local subscriptions, api_keys = ordered_credentials(ctx)
   local seen_quota, missing, tried, last = false, 0, 0, "no credential answered"
   for _, credential_entry in ipairs(subscriptions) do
-    local decoded, status, fault = bridge_call("POST", "/v1/chat/completions", bridge_body(request, false, { credential_entry.data.account }), 300000)
+    local decoded, status, fault = bridge_call("POST", "/v1/chat/completions", bridge_body(request, false, { credential_entry }), 300000)
     if fault == nil and status == 200 then return { status = "healthy", response = "ok" } end
     local failure = fault or bridge_failure(decoded, status)
     if failure.code == "rate_limit" then seen_quota = true end
@@ -1223,7 +1188,7 @@ llm_router.register("claude", {
 
   check_health = function(ctx, credential)
     local kind = kind_of(credential)
-    if kind == "subscription" then return subscription_health(credential) end
+    if kind == "subscription" then return bridge_health(credential) end
     if kind == "api_key" then return api_health(credential) end
     return { status = "unhealthy", message = "the credential has neither an API key nor an account" }
   end,
@@ -1253,16 +1218,16 @@ llm_router.register("claude", {
       llm_router.log("warn", "model list failed", { cred_id = credential_entry.id, error = fault.message })
     end
     if #subscriptions > 0 then
-      local listed, fault = subscription_models(subscriptions)
+      local listed, fault = bridge_models(subscriptions)
       if fault ~= nil then last_fault = fault end
-      for _, model in ipairs(listed or {}) do
-        local card = by_name[model.id]
+      for _, bridged in ipairs(listed or {}) do
+        local card = by_name[bridged.name]
         if card == nil then
-          card = model_card(model.id, "Claude " .. tostring(model.display_name or model.id))
-          card.description = model.description
-          table.insert(cards, card)
+          table.insert(cards, bridged)
+        else
+          card.capabilities = bridged.capabilities
+          card.reasoning = bridged.reasoning
         end
-        set_efforts(card, model.efforts or {})
       end
     end
     if #cards == 0 and last_fault ~= nil then return nil, last_fault end
@@ -1271,14 +1236,14 @@ llm_router.register("claude", {
 
   complete = function(ctx, request)
     return serve(ctx, request,
-      function(credentials) return subscription_complete(ctx, request, credentials) end,
+      function(credentials) return bridge_complete(ctx, request, credentials) end,
       function(credentials) return api_complete(ctx, request, credentials) end)
   end,
 
   complete_stream = function(ctx, request, emit)
     local _, failure = serve(ctx, request,
       function(credentials)
-        local stream_failure, fall_through = subscription_stream(ctx, request, credentials, emit)
+        local stream_failure, fall_through = bridge_stream(ctx, request, credentials, emit)
         return nil, stream_failure, fall_through
       end,
       function(credentials)
