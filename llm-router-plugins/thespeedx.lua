@@ -1,6 +1,6 @@
 --- @plugin TheSpeedX Proxy List
 --- @author TheSlopMachine
---- @version 3.1.0
+--- @version 3.1.1
 --- @plugin_api 1.4
 --- @description Free proxy list from TheSpeedX (http.txt, socks4.txt, socks5.txt)
 --- @allow_host cdn.jsdelivr.net
@@ -32,7 +32,7 @@ llm_router.register_proxy_source("thespeedx", {
 
       local resp, err = client:request({ method = "GET", url = feed.url, headers = headers })
       if err then
-        llm_router.log("warn", "feed request failed", { feed = feed.protocol, reason = tostring(err.message or err) })
+        llm_router.log("warn", "feed request fails", { feed = feed.protocol, reason = tostring(err.message or err) })
         if first_err == nil then first_err = err end
       elseif resp.status == 304 then
         llm_router.storage.set(feed.scope, "conditional_fetch", true, { ttl = FULL_FETCH_TTL })

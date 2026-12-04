@@ -1,6 +1,6 @@
 --- @plugin OpenRouter
 --- @author llm-router
---- @version 1.1.2
+--- @version 1.1.3
 --- @plugin_api 1.6
 --- @allow_host openrouter.ai
 --- @description OpenRouter API: chat (unary and streaming), embeddings, speech-to-text, text-to-speech, image and video generation, model discovery and health probes
@@ -277,7 +277,7 @@ local function classify_failure(ctx, cred, status, envelope, headers)
     local attributes = { status = st, code = "server_error", cred_id = cred.id }
     local provider_name = non_empty(meta.provider_name)
     if provider_name ~= nil then attributes.detail = provider_name end
-    llm_router.log("warn", "provider failed", attributes)
+    llm_router.log("info", "provider fails", attributes)
     return final_error(raw, st, "server_error"), "exit"
   end
 
@@ -290,7 +290,7 @@ local function classify_failure(ctx, cred, status, envelope, headers)
   if status == 402 then
     -- A request larger than the whole in-flight budget will never fit; retrying is pointless.
     if meta.reason == "weight_exceeds_budget" then
-      llm_router.log("error", "request exceeds in-flight budget", { status = 402, code = "payment_required", cred_id = cred.id })
+      llm_router.log("warn", "request exceeds in-flight budget", { status = 402, code = "payment_required", cred_id = cred.id })
       return final_error(message_of(envelope, "request exceeds the in-flight budget"), 402, "payment_required"), "final"
     end
     -- "requires more credits, or fewer max_tokens": the account can still serve
@@ -298,7 +298,7 @@ local function classify_failure(ctx, cred, status, envelope, headers)
     -- upstream max_tokens default. Next credential, no park.
     local affordable = afford_tokens(message_of(envelope))
     if affordable ~= nil then
-      llm_router.log("warn", "credential cannot afford the request size", { status = 402, code = "payment_required", cred_id = cred.id, detail = affordable })
+      llm_router.log("info", "credential cannot afford the request size", { status = 402, code = "payment_required", cred_id = cred.id, detail = affordable })
       local failure = final_error(message_of(envelope, "openrouter credits exhausted"), 402, "payment_required")
       failure.affordable_tokens = affordable
       return failure, "skip"
@@ -319,19 +319,19 @@ local function classify_failure(ctx, cred, status, envelope, headers)
       llm_router.log("warn", "budget limit reached", { status = 403, code = "insufficient_quota", cred_id = cred.id, wait = wait })
       return final_error(message_of(envelope, "openrouter budget exhausted"), 403, "insufficient_quota"), "credential"
     end
-    llm_router.log("error", "request forbidden", { status = 403, code = "invalid_request_error", cred_id = cred.id })
+    llm_router.log("warn", "request forbidden", { status = 403, code = "invalid_request_error", cred_id = cred.id })
     return final_error(message_of(envelope, "openrouter forbade the request"), 403, "invalid_request_error"), "final"
   end
 
   if status == 429 then
     local wait = retry_after(headers, RATE_LIMIT_SECS)
     llm_router.credentials.park(cred.id, wait, "openrouter rate limited")
-    llm_router.log("warn", "rate limited", { status = 429, code = "rate_limit", cred_id = cred.id, wait = wait })
+    llm_router.log("info", "rate limited", { status = 429, code = "rate_limit", cred_id = cred.id, wait = wait })
     return final_error(message_of(envelope, "openrouter rate limited"), 429, "rate_limit"), "credential"
   end
 
   if status == 400 or status == 404 or status == 413 or status == 422 then
-    llm_router.log("error", "request rejected", { status = status, code = "invalid_request_error", cred_id = cred.id })
+    llm_router.log("warn", "request rejected", { status = status, code = "invalid_request_error", cred_id = cred.id })
     return final_error(message_of(envelope, "openrouter rejected the request"), status, "invalid_request_error"), "final"
   end
 
@@ -434,7 +434,7 @@ local function unary_post(ctx, spec)
   end
   local exhausted = last_err or final_error("all openrouter credentials exhausted", 502)
   if affordable > 0 then exhausted.affordable_tokens = affordable end
-  llm_router.log("error", "all credentials exhausted", { code = exhausted.code, model = spec.model, reason = exhausted.message })
+  llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", { code = exhausted.code, model = spec.model, reason = exhausted.message })
   return nil, exhausted
 end
 
@@ -795,7 +795,7 @@ local function stream_once(ctx, payload, request, emit)
         end
       elseif mid_error ~= nil then
         failure, disposition = classify_failure(ctx, cred, number_or(mid_error.code, 502), mid_error, nil)
-        llm_router.log("warn", "stream failed", { code = failure.code, cred_id = cred.id, event = "stream_error" })
+        llm_router.log("warn", "stream fails", { code = failure.code, cred_id = cred.id, event = "stream_error" })
       else
         return nil, nil
       end
@@ -810,7 +810,7 @@ local function stream_once(ctx, payload, request, emit)
   end
   local exhausted = last_err or final_error("all openrouter credentials exhausted", 502)
   if affordable > 0 then exhausted.affordable_tokens = affordable end
-  llm_router.log("error", "all credentials exhausted", { code = exhausted.code, model = request.model, reason = exhausted.message })
+  llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", { code = exhausted.code, model = request.model, reason = exhausted.message })
   return nil, exhausted
 end
 

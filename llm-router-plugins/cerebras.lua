@@ -1,6 +1,6 @@
 --- @plugin Cerebras
 --- @author TheSlopMachine
---- @version 1.0.1
+--- @version 1.0.2
 --- @plugin_api 1.5
 --- @description Cerebras Inference: fast chat, reasoning, tools, structured outputs, vision
 --- @allow_host api.cerebras.ai
@@ -190,7 +190,7 @@ local function classify(ctx, cred, model_name, resp, err)
     local wait = tonumber(headers["retry-after"]) or DEFAULT_COOLDOWN_SECS
     local daily = message:lower():find("day", 1, true) ~= nil
     set_cooldown(cred.id, model_name, wait, daily and "daily quota" or "rate limited")
-    llm_router.log("warn", daily and "cerebras daily quota exhausted" or "cerebras rate limited",
+    llm_router.log("info", daily and "daily quota exhausted" or "rate limited",
       { status = 429, cred_id = cred.id, model = model_name, wait = wait })
     return "cred", error_of(message, daily and "insufficient_quota" or "rate_limit", 429, retry_headers(wait))
   end
@@ -198,7 +198,7 @@ local function classify(ctx, cred, model_name, resp, err)
     return "stop", error_of(message, "not_found", 404)
   end
   if status == 400 or status == 413 or status == 422 then
-    llm_router.log("error", "request rejected", { status = status, code = upstream_code(resp), cred_id = cred.id })
+    llm_router.log("warn", "request rejected", { status = status, code = upstream_code(resp), cred_id = cred.id })
     return "stop", error_of(message, "invalid_request_error", status)
   end
   if status == 503 then
@@ -239,7 +239,7 @@ local function attempt(ctx, model_name, send)
     last_err.headers = retry_headers(wait) or last_err.headers
   end
   local exhausted = last_err or error_of("all Cerebras keys exhausted", "server_error", 502)
-  llm_router.log("error", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
+  llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
   return nil, exhausted
 end
 

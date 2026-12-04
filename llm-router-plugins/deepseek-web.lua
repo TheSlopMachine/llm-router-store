@@ -1,6 +1,6 @@
 --- @plugin DeepSeek Web
 --- @author TheSlopMachine
---- @version 0.3.1
+--- @version 0.3.2
 --- @plugin_api 1.8
 --- @description DeepSeek web chat through ds-web-server in a Docker container: thinking, streaming, tools, files, web search
 --- @license MIT
@@ -244,9 +244,9 @@ local ACCOUNT_OUTCOMES = {
   account_invalid_config = "dead",
 }
 
-local function park(credential_entry, seconds, reason)
+local function park(credential_entry, seconds, reason, severity)
   pcall(llm_router.credentials.park, credential_entry.id, seconds, reason)
-  llm_router.log("warn", "credential parked", { cred_id = credential_entry.id, wait = seconds, reason = reason })
+  llm_router.log(severity or "info", "credential parked", { cred_id = credential_entry.id, wait = seconds, reason = reason })
 end
 
 local function retire(ctx, credential_entry, reason)
@@ -256,7 +256,7 @@ local function retire(ctx, credential_entry, reason)
     llm_router.log("warn", "credential disabled", { cred_id = credential_entry.id, reason = reason })
     return
   end
-  park(credential_entry, DEAD_PARK_SECONDS, reason)
+  park(credential_entry, DEAD_PARK_SECONDS, reason, "warn")
 end
 
 -- ── Chat ──
@@ -592,7 +592,7 @@ llm_router.register("deepseek-web", {
     if drop_fault ~= nil then
       llm_router.log("warn", "failed account stays in the pool", { error = drop_fault.message })
     end
-    llm_router.log("warn", "account sign-in failed", { reason = failure.kind, error = failure.message, operation = "auth_step" })
+    llm_router.log("warn", "account sign-in fails", { reason = failure.kind, error = failure.message, operation = "auth_step" })
     return sign_in_page(values, FAILURE_KEYS[failure.kind or ""] or "deepseek.error.sign_in_failed", failure.message)
   end,
 

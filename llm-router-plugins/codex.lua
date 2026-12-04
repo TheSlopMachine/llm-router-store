@@ -1,6 +1,6 @@
 --- @plugin Codex
 --- @author TheSlopMachine
---- @version 0.1.1
+--- @version 0.1.2
 --- @plugin_api 1.9
 --- @description OpenAI models with your own ChatGPT plan. The official Codex runs in a container.
 --- @license MIT
@@ -50,10 +50,10 @@ local function decode(body)
   return nil
 end
 
-local function park(credential_entry, seconds, reason)
+local function park(credential_entry, seconds, reason, severity)
   seconds = math.min(math.max(math.floor(seconds or DEFAULT_PARK_SECONDS), 1), MAX_PARK_SECONDS)
   pcall(llm_router.credentials.park, credential_entry.id, seconds, reason)
-  llm_router.log("warn", "credential parked", { cred_id = credential_entry.id, wait = seconds, reason = reason })
+  llm_router.log(severity or "info", "credential parked", { cred_id = credential_entry.id, wait = seconds, reason = reason })
 end
 
 -- A rate limit binds to the credential and the model. It never parks the
@@ -69,10 +69,10 @@ local function cool_down(credential_entry, model_name, seconds)
   local stored, problem = pcall(llm_router.storage.set, COOLDOWN_SCOPE, cooldown_key(credential_entry, model_name),
     { ["until"] = os.time() + seconds }, { ttl = seconds })
   if not stored then
-    llm_router.log("error", "cooldown not stored", { cred_id = credential_entry.id, model = model_name, error = tostring(problem) })
+    llm_router.log("warn", "cooldown not stored", { cred_id = credential_entry.id, model = model_name, error = tostring(problem) })
     return
   end
-  llm_router.log("warn", "credential cooling down", { cred_id = credential_entry.id, model = model_name, wait = seconds })
+  llm_router.log("info", "credential cooling down", { cred_id = credential_entry.id, model = model_name, wait = seconds })
 end
 
 -- Seconds left on the cooldown of this credential and model, or nil when free.
@@ -108,7 +108,7 @@ local function retire(ctx, credential_entry, reason)
     llm_router.log("warn", "credential disabled", { cred_id = credential_entry.id, reason = reason })
     return
   end
-  park(credential_entry, DEAD_PARK_SECONDS, reason)
+  park(credential_entry, DEAD_PARK_SECONDS, reason, "warn")
 end
 
 -- The signed-in accounts of the provider.
@@ -377,7 +377,7 @@ local function bridge_models(credentials)
   local decoded, status, fault = bridge_call("GET", "/models?accounts=" .. table.concat(slots, ","), nil, 120000)
   if fault ~= nil then return nil, fault end
   for _, failure in ipairs(decoded.account_failures or {}) do
-    llm_router.log("warn", "account model list failed", { account = failure.account, code = failure.code, error = failure.message })
+    llm_router.log("warn", "account model list fails", { account = failure.account, code = failure.code, error = failure.message })
   end
   if status ~= 200 then return nil, router_error(bridge_failure(decoded, status)) end
   return decoded.models or {}, nil
@@ -515,7 +515,7 @@ local function check_sign_in(ctx)
   if type(account) == "table" and type(account.status) == "table" and type(account.status.email) == "string" then
     email = account.status.email
   end
-  llm_router.log("info", "codex account signed in", { operation = "auth_step" })
+  llm_router.log("info", "account signed in", { operation = "auth_step" })
   return { credentials = { account = slot, email = email } }
 end
 

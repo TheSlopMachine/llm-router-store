@@ -1,6 +1,6 @@
 --- @plugin Z.ai
 --- @author TheSlopMachine
---- @version 0.1.1
+--- @version 0.1.2
 --- @plugin_api 1.5
 --- @description (beta) Z.ai (Zhipu GLM, international platform): chat, thinking switch, tools, vision; GLM Flash models are free
 --- @allow_host api.z.ai
@@ -210,7 +210,7 @@ local function classify(ctx, cred, model_name, resp, err)
   end
   if code == "1305" then
     -- Overload is the backend's, not the key's: other keys would hit the same wall.
-    llm_router.log("debug", "z.ai overloaded", { status = status, model = model_name })
+    llm_router.log("debug", "model overloaded", { status = status, model = model_name })
     return "stop", error_of("Z.ai is overloaded on model " .. tostring(model_name) .. ": " .. message, "overloaded", 503, retry_headers(5))
   end
   if status == 429 then
@@ -218,7 +218,7 @@ local function classify(ctx, cred, model_name, resp, err)
     local wait = tonumber(headers["retry-after"]) or DEFAULT_COOLDOWN_SECS
     local quota = code and CODE_QUOTA[code] or false
     set_cooldown(cred.id, model_name, wait, quota and "usage quota" or "rate limited")
-    llm_router.log("warn", quota and "z.ai quota exhausted" or "z.ai rate limited",
+    llm_router.log("info", quota and "quota exhausted" or "rate limited",
       { status = 429, code = code, cred_id = cred.id, model = model_name, wait = wait })
     return "cred", error_of(who .. ": " .. message, quota and "insufficient_quota" or "rate_limit", 429, retry_headers(wait))
   end
@@ -226,7 +226,7 @@ local function classify(ctx, cred, model_name, resp, err)
     return "stop", error_of(message, "not_found", 404)
   end
   if status == 400 or status == 413 or status == 422 then
-    llm_router.log("error", "request rejected", { status = status, code = code, cred_id = cred.id })
+    llm_router.log("warn", "request rejected", { status = status, code = code, cred_id = cred.id })
     return "stop", error_of(message, "invalid_request_error", status)
   end
   if status == 503 then
@@ -267,7 +267,7 @@ local function attempt(ctx, model_name, send)
     last_err.headers = retry_headers(wait) or last_err.headers
   end
   local exhausted = last_err or error_of("all Z.ai keys exhausted", "server_error", 502)
-  llm_router.log("error", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
+  llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
   return nil, exhausted
 end
 

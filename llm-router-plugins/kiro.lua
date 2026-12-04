@@ -1,6 +1,6 @@
 --- @plugin Kiro AI
 --- @author TheSlopMachine
---- @version 5.3.4
+--- @version 5.3.5
 --- @plugin_api 1.5
 --- @description AWS Kiro models via device login (OAuth2 with proactive refresh)
 --- @allow_host codewhisperer.us-east-1.amazonaws.com
@@ -164,7 +164,7 @@ local function fetch_model_list(send, url, token, profile_arn)
     },
   })
   if err then
-    llm_router.log("warn", "catalog request failed", { url = url, reason = type(err) == "table" and tostring(err.message) or tostring(err) })
+    llm_router.log("warn", "catalog request fails", { url = url, reason = type(err) == "table" and tostring(err.message) or tostring(err) })
     return nil
   end
   if resp.status ~= 200 then
@@ -1016,7 +1016,7 @@ local function map_upstream(ctx, resp, cred_id)
     local secs = retry_after_secs(resp)
     llm_router.credentials.park(cred_id, secs, "kiro rate limited")
     note_state("rate_limit", secs)
-    llm_router.log("warn", "rate limited", { status = 429, code = "rate_limit", cred_id = cred_id, wait = secs })
+    llm_router.log("info", "rate limited", { status = 429, code = "rate_limit", cred_id = cred_id, wait = secs })
     return "cred", { message = "kiro rate limited", code = "rate_limit", status = 429 }
   end
   if resp.status == 400 or resp.status == 404 then
@@ -1035,7 +1035,7 @@ local function map_upstream(ctx, resp, cred_id)
     if detail ~= "" then message = message .. ": " .. detail end
     local log_keys = { status = resp.status, code = code, cred_id = cred_id }
     if detail ~= "" then log_keys.detail = detail end
-    llm_router.log("error", "request rejected", log_keys)
+    llm_router.log("warn", "request rejected", log_keys)
     return "done", { message = message, code = code, status = resp.status }
   end
   llm_router.log("debug", "unexpected status", { status = resp.status, code = "server_error", cred_id = cred_id })
@@ -1088,7 +1088,7 @@ local function do_refresh(ctx, data)
     }),
   })
   if err then
-    llm_router.log("warn", "token refresh failed", { reason = type(err) == "table" and tostring(err.message) or tostring(err) })
+    llm_router.log("warn", "token refresh fails", { reason = type(err) == "table" and tostring(err.message) or tostring(err) })
     return nil
   end
   if resp.status ~= 200 then
@@ -1300,7 +1300,7 @@ llm_router.register("kiro", {
           local models = fetch_model_list(send, discovery_endpoints(region)[1], token, arn)
           if models then return with_thinking_variants(models) end
         end
-        llm_router.log("warn", "discovery failed for credential", { cred_id = cred.id })
+        llm_router.log("warn", "discovery fails for credential", { cred_id = cred.id })
       end
     end
     if with_token == 0 then
@@ -1611,7 +1611,7 @@ llm_router.register("kiro", {
       end
     end
     local exhausted = final_error(last_err)
-    llm_router.log("error", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
+    llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
     return nil, exhausted
   end,
 
@@ -1789,7 +1789,7 @@ llm_router.register("kiro", {
       end
     end
     local exhausted = final_error(last_err)
-    llm_router.log("error", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
+    llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
     return nil, exhausted
   end,
 })

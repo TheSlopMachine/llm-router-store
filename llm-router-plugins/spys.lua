@@ -1,6 +1,6 @@
 --- @plugin Spys Proxy List
 --- @author TheSlopMachine
---- @version 1.0.1
+--- @version 1.0.2
 --- @plugin_api 1.4
 --- @description Free proxy list from spys.me (proxy.txt http/https, socks.txt socks5)
 --- @allow_host spys.me
@@ -31,7 +31,7 @@ llm_router.register_proxy_source("spys", {
 
       local resp, err = client:request({ method = "GET", url = feed.url, headers = headers })
       if err then
-        llm_router.log("warn", "feed request failed", { feed = feed.kind, reason = tostring(err.message or err) })
+        llm_router.log("warn", "feed request fails", { feed = feed.kind, reason = tostring(err.message or err) })
         if first_err == nil then first_err = err end
       elseif resp.status == 304 then
         llm_router.storage.set(feed.scope, "conditional_fetch", true, { ttl = FULL_FETCH_TTL })

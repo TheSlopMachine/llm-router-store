@@ -1,6 +1,6 @@
 --- @plugin Alibaba Model Studio
 --- @author TheSlopMachine
---- @version 0.1.1
+--- @version 0.1.2
 --- @plugin_api 1.5
 --- @description (beta) Alibaba Cloud Model Studio (DashScope, OpenAI-compatible mode): Qwen, DeepSeek, GLM and Kimi chat with thinking control, tools, image input, embeddings
 --- @allow_host dashscope-intl.aliyuncs.com
@@ -244,7 +244,7 @@ local function classify(ctx, cred, model_name, resp, err)
   if (status == 400 or status == 403 or status == 429) and is_free_tier_gone(code, message) then
     local text = who .. " has used up the free quota of " .. tostring(model_name) .. ": " .. message
     set_cooldown(cred.id, model_name, QUOTA_COOLDOWN_SECS, text, "insufficient_quota", 429)
-    llm_router.log("warn", "free quota exhausted", { status = status, cred_id = cred.id, model = model_name })
+    llm_router.log("info", "free quota exhausted", { status = status, cred_id = cred.id, model = model_name })
     return "cred", error_of(text, "insufficient_quota", 429, retry_headers(QUOTA_COOLDOWN_SECS))
   end
   if (status == 400 or status == 403) and is_model_access(code, message) then
@@ -263,7 +263,7 @@ local function classify(ctx, cred, model_name, resp, err)
     local wait = gone and QUOTA_COOLDOWN_SECS or tonumber(headers["retry-after"]) or DEFAULT_COOLDOWN_SECS
     local text = gone and (who .. " is out of quota for " .. tostring(model_name) .. ": " .. message) or message
     set_cooldown(cred.id, model_name, wait, text, gone and "insufficient_quota" or "rate_limit", 429)
-    llm_router.log("warn", gone and "alibaba quota exhausted" or "alibaba rate limited",
+    llm_router.log("info", gone and "quota exhausted" or "rate limited",
       { status = 429, cred_id = cred.id, model = model_name, wait = wait })
     return "cred", error_of(text, gone and "insufficient_quota" or "rate_limit", 429, retry_headers(wait))
   end
@@ -271,7 +271,7 @@ local function classify(ctx, cred, model_name, resp, err)
     return "stop", error_of(message, "not_found", 404)
   end
   if status == 400 or status == 413 or status == 422 then
-    llm_router.log("error", "request rejected", { status = status, code = code, cred_id = cred.id })
+    llm_router.log("warn", "request rejected", { status = status, code = code, cred_id = cred.id })
     return "stop", error_of(message, "invalid_request_error", status)
   end
   if status == 503 then
@@ -313,7 +313,7 @@ local function attempt(ctx, model_name, send)
     last_err.headers = retry_headers(wait) or last_err.headers
   end
   local exhausted = last_err or error_of("all Alibaba Model Studio keys exhausted", "server_error", 502)
-  llm_router.log("error", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
+  llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
   return nil, exhausted
 end
 

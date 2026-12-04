@@ -1,6 +1,6 @@
 --- @plugin Monosans Proxy List
 --- @author TheSlopMachine
---- @version 3.1.0
+--- @version 3.1.1
 --- @plugin_api 1.4
 --- @description Free proxy list from monosans (proxies/all.txt; http/socks4/socks5)
 --- @allow_host cdn.jsdelivr.net
@@ -27,7 +27,7 @@ llm_router.register_proxy_source("monosans", {
 
     local resp, err = client:request({ method = "GET", url = LIST_URL, headers = headers })
     if err then
-      llm_router.log("warn", "list request failed", { reason = tostring(err.message or err) })
+      llm_router.log("warn", "list request fails", { reason = tostring(err.message or err) })
       return nil, err
     end
     if resp.status == 304 then

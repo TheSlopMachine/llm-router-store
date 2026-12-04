@@ -1,6 +1,6 @@
 --- @plugin Google AI Studio
 --- @author TheSlopMachine
---- @version 6.1.2
+--- @version 6.1.3
 --- @plugin_api 1.6
 --- @allow_host generativelanguage.googleapis.com
 --- @description Google Gemini models via the AI Studio API: chat, streaming, tools, embeddings, speech, transcription and image generation
@@ -461,7 +461,7 @@ local function map_upstream(env, resp, cred_id)
 
   if is_geo_block(status, lower) then
     llm_router.log(
-      "warn",
+      "info",
       "location blocked on exit",
       failure_keys(env, status, "server_error", cred_id, body, "http_error")
     )
@@ -508,13 +508,13 @@ local function map_upstream(env, resp, cred_id)
     end
     local keys = failure_keys(env, status, "rate_limit", cred_id, body, "rate_limit")
     keys.wait = wait
-    llm_router.log("warn", "rate limited", keys)
+    llm_router.log("info", "rate limited", keys)
     return "next_cred", rate_limited_error(wait)
   end
 
   if is_interactions_only(status, lower) then
     llm_router.log(
-      "error",
+      "warn",
       "model needs the interactions api",
       failure_keys(env, status, "model_unavailable", cred_id, body, "http_error")
     )
@@ -541,13 +541,13 @@ local function map_upstream(env, resp, cred_id)
   end
 
   if status == 404 then
-    llm_router.log("error", "model not found", failure_keys(env, status, "not_found", cred_id, body, "http_error"))
+    llm_router.log("warn", "model not found", failure_keys(env, status, "not_found", cred_id, body, "http_error"))
     return "done", error_of("gemini model not found", "not_found", 404)
   end
 
   if status == 413 then
     llm_router.log(
-      "error",
+      "warn",
       "request too large",
       failure_keys(env, status, "invalid_request_error", cred_id, body, "http_error")
     )
@@ -556,7 +556,7 @@ local function map_upstream(env, resp, cred_id)
 
   if status >= 400 and status < 500 then
     llm_router.log(
-      "error",
+      "warn",
       "request rejected",
       failure_keys(env, status, "invalid_request_error", cred_id, body, "http_error")
     )
@@ -608,7 +608,7 @@ local function pick_proxies(ctx, limit, exclude)
   end
   local ok, result, code = pcall(llm_router.proxies.require, options)
   if not ok then
-    llm_router.log("error", "proxy acquisition failed", { reason = trunc(result, 500), operation = "proxies_require" })
+    llm_router.log("error", "proxy acquisition fails", { reason = trunc(result, 500), operation = "proxies_require" })
     return nil, error_of("proxy acquisition failed", "server_error", 500)
   end
   if result == nil then
@@ -2178,10 +2178,10 @@ local function classify_transport(env, fault, started, timeout_ms, cred_id, prox
   end
   local err = error_of("gemini request failed: " .. fault_reason(fault), "server_error", 502)
   if fault.retryable == true then
-    llm_router.log("warn", "exit failed", keys)
+    llm_router.log("info", "exit fails", keys)
     return err, true
   end
-  llm_router.log("error", "upstream request failed", keys)
+  llm_router.log("error", "upstream request fails", keys)
   return err, false
 end
 
@@ -2260,7 +2260,7 @@ local function run(ctx, spec)
     end
   end
   local exhausted = last_err or error_of("all google credentials exhausted", "server_error", 502)
-  llm_router.log("error", "all credentials exhausted", {
+  llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", {
     operation = env.op,
     model = env.model,
     reason = trunc(exhausted.message or "request failed", 300),
@@ -2901,11 +2901,11 @@ llm_router.register("google", {
           else
             reason = "Google answered " .. tostring(status) .. ": " .. detail
           end
-          llm_router.log("error", "discovery rejected",
+          llm_router.log(status >= 500 and "error" or "warn", "discovery rejected",
             { operation = "get_model_infos", cred_id = cred.id, status = status, body = trunc(body, 500) })
         elseif why.kind == "transport" then
           reason = "request failed: " .. fault_reason(why.err)
-          llm_router.log("error", "discovery transport error",
+          llm_router.log("warn", "discovery transport error",
             { operation = "get_model_infos", cred_id = cred.id, reason = fault_reason(why.err) })
         else
           reason = "Google returned an unreadable model list"
@@ -3142,7 +3142,7 @@ llm_router.register("google", {
         if stream_err ~= nil then
           if st.emitted then
             local fault = type(stream_err) == "table" and stream_err or { message = tostring(stream_err) }
-            llm_router.log("error", "stream failed after output", {
+            llm_router.log("error", "stream fails after output", {
               operation = env.op,
               model = env.model,
               cred_id = cred.id,

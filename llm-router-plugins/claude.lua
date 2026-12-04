@@ -1,6 +1,6 @@
 --- @plugin Claude
 --- @author TheSlopMachine
---- @version 0.3.0
+--- @version 0.3.1
 --- @plugin_api 1.9
 --- @description Claude models with an Anthropic API key or with your own Claude subscription. The subscription runs the official Claude Code in a container.
 --- @license MIT
@@ -89,10 +89,10 @@ local function kind_of(credential_entry)
   return nil
 end
 
-local function park(credential_entry, seconds, reason)
+local function park(credential_entry, seconds, reason, severity)
   seconds = math.min(math.max(math.floor(seconds or DEFAULT_PARK_SECONDS), 1), MAX_PARK_SECONDS)
   pcall(llm_router.credentials.park, credential_entry.id, seconds, reason)
-  llm_router.log("warn", "credential parked", { cred_id = credential_entry.id, wait = seconds, reason = reason })
+  llm_router.log(severity or "info", "credential parked", { cred_id = credential_entry.id, wait = seconds, reason = reason })
 end
 
 -- A rate limit binds to the credential and the model. It never parks the
@@ -108,10 +108,10 @@ local function cool_down(credential_entry, model_name, seconds)
   local stored, problem = pcall(llm_router.storage.set, COOLDOWN_SCOPE, cooldown_key(credential_entry, model_name),
     { ["until"] = os.time() + seconds }, { ttl = seconds })
   if not stored then
-    llm_router.log("error", "cooldown not stored", { cred_id = credential_entry.id, model = model_name, error = tostring(problem) })
+    llm_router.log("warn", "cooldown not stored", { cred_id = credential_entry.id, model = model_name, error = tostring(problem) })
     return
   end
-  llm_router.log("warn", "credential cooling down", { cred_id = credential_entry.id, model = model_name, wait = seconds })
+  llm_router.log("info", "credential cooling down", { cred_id = credential_entry.id, model = model_name, wait = seconds })
 end
 
 -- Seconds left on the cooldown of this credential and model, or nil when free.
@@ -147,7 +147,7 @@ local function retire(ctx, credential_entry, reason)
     llm_router.log("warn", "credential disabled", { cred_id = credential_entry.id, reason = reason })
     return
   end
-  park(credential_entry, DEAD_PARK_SECONDS, reason)
+  park(credential_entry, DEAD_PARK_SECONDS, reason, "warn")
 end
 
 -- Credentials in the order the provider configures: subscription accounts
@@ -423,7 +423,7 @@ local function bridge_models(credentials)
   local decoded, status, fault = bridge_call("GET", "/models?accounts=" .. table.concat(slots, ","), nil, 120000)
   if fault ~= nil then return nil, fault end
   for _, failure in ipairs(decoded.account_failures or {}) do
-    llm_router.log("warn", "account model list failed", { account = failure.account, code = failure.code, error = failure.message })
+    llm_router.log("warn", "account model list fails", { account = failure.account, code = failure.code, error = failure.message })
   end
   if status ~= 200 then return nil, router_error(bridge_failure(decoded, status)) end
   return decoded.models or {}, nil
@@ -865,7 +865,7 @@ local function serve(ctx, request, run_subscription, run_api)
       if failure == nil then return result, nil end
       last_error = failure
       if not fall_through then return nil, failure end
-      llm_router.log("warn", "credential group failed", { group = group[1], code = failure.code, error = failure.message })
+      llm_router.log("info", "credential group fails", { group = group[1], code = failure.code, error = failure.message })
     end
   end
   if last_error ~= nil then return nil, last_error end
@@ -1215,7 +1215,7 @@ llm_router.register("claude", {
         break
       end
       last_fault = fault
-      llm_router.log("warn", "model list failed", { cred_id = credential_entry.id, error = fault.message })
+      llm_router.log("warn", "model list fails", { cred_id = credential_entry.id, error = fault.message })
     end
     if #subscriptions > 0 then
       local listed, fault = bridge_models(subscriptions)

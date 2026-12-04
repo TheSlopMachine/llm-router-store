@@ -1,6 +1,6 @@
 --- @plugin Groq
 --- @author TheSlopMachine
---- @version 5.5.2
+--- @version 5.5.3
 --- @plugin_api 1.5
 --- @description Groq API: chat/reasoning, Whisper transcription/translation, Orpheus text-to-speech
 --- @allow_host api.groq.com
@@ -211,7 +211,7 @@ local function note_limits(cred, model_name, resp)
   if headers["x-ratelimit-remaining-requests"] ~= "0" then return end
   local wait = parse_duration_secs(headers["x-ratelimit-reset-requests"]) or DEFAULT_COOLDOWN_SECS
   set_cooldown(cred.id, model_name, wait, "daily quota")
-  llm_router.log("info", "groq daily requests spent", { cred_id = cred.id, model = model_name, wait = wait })
+  llm_router.log("info", "daily requests spent", { cred_id = cred.id, model = model_name, wait = wait })
 end
 
 -- Actions: "ok" (value is the response), "proxy" (next exit, then next key),
@@ -243,7 +243,7 @@ local function classify(ctx, cred, model_name, resp, err)
     local wait = rate_limit_wait(resp, daily)
     set_cooldown(cred.id, model_name, wait, daily and "daily quota" or "rate limited")
     local e = error_of(message, daily and "insufficient_quota" or "rate_limit", 429, retry_headers(wait))
-    llm_router.log("warn", daily and "groq daily quota exhausted" or "groq rate limited",
+    llm_router.log("info", daily and "daily quota exhausted" or "rate limited",
       { status = 429, code = e.code, cred_id = cred.id, model = model_name, wait = wait })
     return "cred", e
   end
@@ -256,7 +256,7 @@ local function classify(ctx, cred, model_name, resp, err)
     return "stop", error_of(message, "not_found", 404)
   end
   if status == 400 or status == 413 or status == 422 then
-    llm_router.log("error", "request rejected", { status = status, code = "invalid_request_error", cred_id = cred.id })
+    llm_router.log("warn", "request rejected", { status = status, code = "invalid_request_error", cred_id = cred.id })
     return "stop", error_of(message, "invalid_request_error", status)
   end
   if status == 498 or status == 503 then
@@ -300,7 +300,7 @@ local function attempt(ctx, model_name, send)
     last_err.headers = retry_headers(wait) or last_err.headers
   end
   local exhausted = last_err or error_of("all groq credentials exhausted", "server_error", 502)
-  llm_router.log("error", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
+  llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
   return nil, exhausted
 end
 

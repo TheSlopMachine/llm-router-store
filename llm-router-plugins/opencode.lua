@@ -1,6 +1,6 @@
 --- @plugin OpenCode
 --- @author TheSlopMachine
---- @version 0.1.0
+--- @version 0.1.1
 --- @plugin_api 1.9
 --- @description The free OpenCode models through the official OpenCode in a container. No key required.
 --- @license MIT
@@ -82,10 +82,10 @@ local function cool_down(seconds)
   seconds = math.max(math.floor(seconds or DEFAULT_WAIT_SECONDS), 1)
   local stored, problem = pcall(llm_router.storage.set, COOLDOWN_SCOPE, COOLDOWN_KEY, { ["until"] = os.time() + seconds }, { ttl = seconds })
   if not stored then
-    llm_router.log("error", "cooldown not stored", { error = tostring(problem) })
+    llm_router.log("warn", "cooldown not stored", { error = tostring(problem) })
     return
   end
-  llm_router.log("warn", "free limit reached", { code = "rate_limit", wait = seconds })
+  llm_router.log("info", "free limit reached", { code = "rate_limit", wait = seconds })
 end
 
 -- Seconds left on the free limit, or nil when free.

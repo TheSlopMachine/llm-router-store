@@ -1,6 +1,6 @@
 --- @plugin Qwen Web
 --- @author TheSlopMachine
---- @version 0.3.3
+--- @version 0.3.4
 --- @plugin_api 1.9
 --- @description Qwen web chat (chat.qwen.ai) with your account through a headless browser in Docker: streaming, thinking, web search
 --- @license MIT
@@ -237,10 +237,10 @@ local function call_error(issue)
   return { message = issue.message, code = "upstream_error", status = 502 }
 end
 
-local function park(credential_entry, seconds, reason, detail)
+local function park(credential_entry, seconds, reason, detail, severity)
   seconds = math.min(math.max(seconds, 1), MAX_PARK_SECONDS)
   pcall(llm_router.credentials.park, credential_entry.id, seconds, reason)
-  llm_router.log("warn", "credential parked", { cred_id = credential_entry.id, wait = seconds, reason = reason, error = detail })
+  llm_router.log(severity or "info", "credential parked", { cred_id = credential_entry.id, wait = seconds, reason = reason, error = detail })
 end
 
 local function retire(ctx, credential_entry, reason)
@@ -250,7 +250,7 @@ local function retire(ctx, credential_entry, reason)
     llm_router.log("warn", "credential disabled", { cred_id = credential_entry.id, reason = reason })
     return
   end
-  park(credential_entry, DEAD_PARK_SECONDS, reason)
+  park(credential_entry, DEAD_PARK_SECONDS, reason, nil, "warn")
 end
 
 -- ── Container ──
@@ -734,7 +734,7 @@ local function serve(ctx, request, output)
         -- The account keeps serving other models.
         limited = limited + 1
         llm_router.storage.set(MODEL_LIMIT_SCOPE, limit_key, true, { ttl = QUOTA_PARK_SECONDS })
-        llm_router.log("warn", "model limit reached", { cred_id = credential_entry.id, model = model, wait = QUOTA_PARK_SECONDS })
+        llm_router.log("info", "model limit reached", { cred_id = credential_entry.id, model = model, wait = QUOTA_PARK_SECONDS })
       elseif PARK_SECONDS[issue.kind] ~= nil then
         park(credential_entry, park_seconds(credential_entry, issue.kind), issue.kind, issue.message)
       elseif issue.kind == "invalid_credentials" or issue.kind == "auth" then
@@ -924,7 +924,7 @@ llm_router.register("qwen-web", {
     local password_hash = llm_router.sha256_hex(values.password)
     local session, issue = sign_in(email, password_hash)
     if session == nil then
-      llm_router.log("warn", "account sign-in failed", { reason = issue.kind, error = issue.message, operation = "auth_step" })
+      llm_router.log("warn", "account sign-in fails", { reason = issue.kind, error = issue.message, operation = "auth_step" })
       return sign_in_page(values, FAILURE_KEYS[issue.kind] or "qwen.error.unavailable", issue.message)
     end
     llm_router.log("info", "account signed in", { operation = "auth_step" })
