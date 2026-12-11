@@ -1,7 +1,7 @@
 --- @plugin Groq
 --- @author TheSlopMachine
---- @version 5.6.0
---- @plugin_api 1.11
+--- @version 6.0.0
+--- @plugin_api 2.0.0
 --- @description Groq API: chat/reasoning, Whisper transcription/translation, Orpheus text-to-speech
 --- @allow_host api.groq.com
 

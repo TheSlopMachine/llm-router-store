@@ -1,7 +1,7 @@
 --- @plugin DeepSeek Web
 --- @author TheSlopMachine
---- @version 0.4.0
---- @plugin_api 1.11
+--- @version 1.0.0
+--- @plugin_api 2.0.0
 --- @description DeepSeek web chat through ds-web-server in a Docker container: thinking, streaming, tools, files, web search
 --- @license MIT
 --- @allow_host chat.deepseek.com

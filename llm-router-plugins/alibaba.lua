@@ -1,7 +1,7 @@
 --- @plugin Alibaba Model Studio
 --- @author TheSlopMachine
---- @version 0.2.0
---- @plugin_api 1.11
+--- @version 1.0.0
+--- @plugin_api 2.0.0
 --- @description (beta) Alibaba Cloud Model Studio (DashScope, OpenAI-compatible mode): Qwen, DeepSeek, GLM and Kimi chat with thinking control, tools, image input, embeddings
 --- @allow_host dashscope-intl.aliyuncs.com
 --- @allow_host dashscope.aliyuncs.com

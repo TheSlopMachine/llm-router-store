@@ -1,7 +1,7 @@
 --- @plugin Proxifly Proxy List
 --- @author TheSlopMachine
---- @version 6.1.1
---- @plugin_api 1.4
+--- @version 7.0.0
+--- @plugin_api 2.0.0
 --- @description Free proxy list from proxifly (proxies/all/data.json; http/https/socks4/socks5)
 --- @allow_host cdn.jsdelivr.net
 

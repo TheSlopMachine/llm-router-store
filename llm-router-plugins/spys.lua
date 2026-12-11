@@ -1,7 +1,7 @@
 --- @plugin Spys Proxy List
 --- @author TheSlopMachine
---- @version 1.0.2
---- @plugin_api 1.4
+--- @version 2.0.0
+--- @plugin_api 2.0.0
 --- @description Free proxy list from spys.me (proxy.txt http/https, socks.txt socks5)
 --- @allow_host spys.me
 

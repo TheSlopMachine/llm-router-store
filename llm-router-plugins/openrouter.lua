@@ -1,7 +1,7 @@
 --- @plugin OpenRouter
 --- @author llm-router
---- @version 1.2.0
---- @plugin_api 1.11
+--- @version 2.0.0
+--- @plugin_api 2.0.0
 --- @allow_host openrouter.ai
 --- @description OpenRouter API: chat (unary and streaming), embeddings, speech-to-text, text-to-speech, image and video generation, model discovery and health probes
 

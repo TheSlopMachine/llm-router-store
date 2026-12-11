@@ -1,7 +1,7 @@
 --- @plugin Claude
 --- @author TheSlopMachine
---- @version 0.4.0
---- @plugin_api 1.11
+--- @version 1.0.0
+--- @plugin_api 2.0.0
 --- @description Claude models with an Anthropic API key or with your own Claude subscription. The subscription runs the official Claude Code in a container.
 --- @license MIT
 --- @allow_host api.anthropic.com

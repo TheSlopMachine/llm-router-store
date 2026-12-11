@@ -1,7 +1,7 @@
 --- @plugin Monosans Proxy List
 --- @author TheSlopMachine
---- @version 3.1.1
---- @plugin_api 1.4
+--- @version 4.0.0
+--- @plugin_api 2.0.0
 --- @description Free proxy list from monosans (proxies/all.txt; http/socks4/socks5)
 --- @allow_host cdn.jsdelivr.net
 

@@ -1,7 +1,7 @@
 --- @plugin Z.ai
 --- @author TheSlopMachine
---- @version 0.2.0
---- @plugin_api 1.11
+--- @version 1.0.0
+--- @plugin_api 2.0.0
 --- @description (beta) Z.ai (Zhipu GLM, international platform): chat, thinking switch, tools, vision; GLM Flash models are free
 --- @allow_host api.z.ai
 

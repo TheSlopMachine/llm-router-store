@@ -1,7 +1,7 @@
 --- @plugin TheSpeedX Proxy List
 --- @author TheSlopMachine
---- @version 3.1.1
---- @plugin_api 1.4
+--- @version 4.0.0
+--- @plugin_api 2.0.0
 --- @description Free proxy list from TheSpeedX (http.txt, socks4.txt, socks5.txt)
 --- @allow_host cdn.jsdelivr.net
 

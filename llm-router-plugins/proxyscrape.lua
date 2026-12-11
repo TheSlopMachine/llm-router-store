@@ -1,7 +1,7 @@
 --- @plugin Proxyscrape Proxy List
 --- @author TheSlopMachine
---- @version 1.0.1
---- @plugin_api 1.4
+--- @version 2.0.0
+--- @plugin_api 2.0.0
 --- @description Free proxy list from proxyscrape v2 API (http, socks4, socks5)
 --- @allow_host api.proxyscrape.com
 

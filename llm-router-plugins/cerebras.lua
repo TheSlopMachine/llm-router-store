@@ -1,7 +1,7 @@
 --- @plugin Cerebras
 --- @author TheSlopMachine
---- @version 1.1.0
---- @plugin_api 1.11
+--- @version 2.0.0
+--- @plugin_api 2.0.0
 --- @description Cerebras Inference: fast chat, reasoning, tools, structured outputs, vision
 --- @allow_host api.cerebras.ai
 

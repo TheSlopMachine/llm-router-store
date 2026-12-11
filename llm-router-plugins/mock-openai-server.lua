@@ -1,7 +1,7 @@
 --- @plugin Mock OpenAI Server
 --- @author TheSlopMachine
---- @version 0.2.0
---- @plugin_api 1.11
+--- @version 1.0.0
+--- @plugin_api 2.0.0
 --- @description Mock OpenAI API in a Docker container: chat, streaming, embeddings, images, speech, transcription
 --- @license MIT
 --- @allow_host codeload.github.com
