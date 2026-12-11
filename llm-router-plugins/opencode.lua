@@ -1,13 +1,14 @@
 --- @plugin OpenCode
 --- @author TheSlopMachine
---- @version 0.2.0
---- @plugin_api 1.11
+--- @version 0.3.2
+--- @plugin_api 1.12
 --- @description The free OpenCode models through the official OpenCode in a container. No key required.
 --- @license MIT
 --- @allow_host opencode.ai
+--- @allow_host models.opencode.ai
 --- @allow_host models.dev
 --- @require_api docker
---- @docker.image ghcr.io/theslopmachine/asterisk-opencode:v0.3.0
+--- @docker.image ghcr.io/theslopmachine/asterisk-opencode:v0.3.4
 --- @docker.memory_limit_mb 3072
 --- @docker.cpu_limit 2
 --- @docker.pids_limit 1024
@@ -19,14 +20,14 @@
 -- messages. Client tools reach OpenCode through a relay MCP server; every
 -- built-in tool of OpenCode is denied. The free models need no sign-in, so
 -- the provider has no credentials. Their usage limit counts for every model
--- at once: when it hits, the provider waits until it resets.
+-- of one exit at once: when it hits, the plugin parks that exit and the next
+-- request goes out through another one.
 
-local IMAGE = "ghcr.io/theslopmachine/asterisk-opencode:v0.3.0"
+local IMAGE = "ghcr.io/theslopmachine/asterisk-opencode:v0.3.4"
 local BRIDGE_ENVIRONMENT = {}
 local STREAM_TIMEOUT_MS = 900000
-local COOLDOWN_SCOPE = "rate_limit"
-local COOLDOWN_KEY = "free"
 local DEFAULT_WAIT_SECONDS = 60
+local MAXIMUM_PARK_SECONDS = 86400
 -- The bridge account of the free models.
 local ACCOUNT = "free"
 
@@ -77,24 +78,16 @@ local function tool_spec(tool)
   }
 end
 
--- The free limit binds to the provider: it counts for every model.
-local function cool_down(seconds)
-  seconds = math.max(math.floor(seconds or DEFAULT_WAIT_SECONDS), 1)
-  local stored, problem = pcall(llm_router.storage.set, COOLDOWN_SCOPE, COOLDOWN_KEY, { ["until"] = os.time() + seconds }, { ttl = seconds })
-  if not stored then
-    llm_router.log("warn", "cooldown not stored", { error = tostring(problem) })
-    return
-  end
-  llm_router.log("info", "free limit reached", { code = "rate_limit", wait = seconds })
-end
-
--- Seconds left on the free limit, or nil when free.
-local function cooldown_remaining()
-  local read, value = pcall(llm_router.storage.get, COOLDOWN_SCOPE, COOLDOWN_KEY)
-  if not read or type(value) ~= "table" then return nil end
-  local remaining = (tonumber(value["until"]) or 0) - os.time()
-  if remaining > 0 then return remaining end
-  return nil
+-- The free limit binds to the exit. OpenCode also answers a client it
+-- rejects, such as an outdated one, with the same error, so the plugin keeps
+-- no limit of its own: the router tries a parked exit again when no other
+-- exit is left. It reports whether an exit was parked; a direct connection
+-- has no other exit to move to.
+local function park_exit(seconds)
+  seconds = math.min(math.max(math.floor(seconds or DEFAULT_WAIT_SECONDS), 1), MAXIMUM_PARK_SECONDS)
+  local parked = llm_router.docker.park_exit({ cooldown_seconds = seconds })
+  llm_router.log("info", "free limit reached", { code = "rate_limit", wait = seconds, parked = parked })
+  return parked
 end
 
 -- ── Asterisk bridge container ──
@@ -184,25 +177,14 @@ local function router_error(failure)
   if code == "rate_limit" then
     local wait = DEFAULT_WAIT_SECONDS
     if type(failure.reset_at) == "number" and failure.reset_at > os.time() then wait = failure.reset_at - os.time() end
-    cool_down(wait)
+    if park_exit(wait) then return { message = message, code = "rate_limit", status = 429 } end
     return { message = message, code = "rate_limit", status = 429, headers = { ["Retry-After"] = tostring(wait) } }
   end
   if code == "invalid_request" then return { message = message, code = "invalid_request_error", status = 400 } end
+  if code == "not_found" then return { message = message, code = "not_found", status = 404 } end
   if code == "busy" or code == "overloaded" then return { message = message, code = "overloaded", status = 503 } end
   if code == "not_ready" then return { message = message, code = "server_error", status = 503 } end
   return { message = message, code = "upstream_error", status = 502 }
-end
-
--- The free limit answer while it lasts, or nil.
-local function limited()
-  local remaining = cooldown_remaining()
-  if remaining == nil then return nil end
-  return {
-    message = "the free OpenCode limit is reached",
-    code = "rate_limit",
-    status = 429,
-    headers = { ["Retry-After"] = tostring(remaining) },
-  }
 end
 
 local function bridge_body(request, stream)
@@ -234,8 +216,6 @@ local function bridge_body(request, stream)
 end
 
 local function complete(request)
-  local waiting = limited()
-  if waiting ~= nil then return nil, waiting end
   local decoded, status, fault = bridge_call("POST", "/v1/chat/completions", bridge_body(request, false), STREAM_TIMEOUT_MS)
   if fault ~= nil then return nil, fault end
   decoded.account_failures = nil
@@ -244,8 +224,8 @@ local function complete(request)
 end
 
 local function complete_stream(request, emit)
-  local waiting = limited()
-  if waiting ~= nil then return waiting end
+  -- Each failure converts once: the conversion parks the exit.
+  local rejected = nil
   local failure = nil
   local body = bridge_body(request, true)
   local _, fault = with_container(function()
@@ -254,8 +234,8 @@ local function complete_stream(request, emit)
       method = "POST", url = "/v1/chat/completions", headers = bridge_headers(), body = body,
       on_response = function(head)
         if head.status ~= 200 then
-          failure = bridge_failure(decode(head.body), head.status)
-          return router_error(failure)
+          rejected = router_error(bridge_failure(decode(head.body), head.status))
+          return rejected
         end
       end,
       on_line = function(line)
@@ -271,6 +251,7 @@ local function complete_stream(request, emit)
       end,
     })
   end)
+  if rejected ~= nil then return rejected end
   if failure ~= nil then return router_error(failure) end
   return fault
 end
@@ -303,8 +284,8 @@ llm_router.register("opencode", {
       messages = { { role = "user", content = "Reply with one word: ok" } },
     })
     if failure == nil then return { status = "healthy", response = "ok" } end
-    if failure.code == "rate_limit" then return { status = "quota_exceeded", message = "free limit reached" } end
-    if failure.code == "invalid_request_error" then return { status = "unhealthy", message = failure.message } end
+    if failure.code == "rate_limit" then return { status = "quota_exceeded", message = failure.message } end
+    if failure.code == "invalid_request_error" or failure.code == "not_found" then return { status = "unhealthy", message = failure.message } end
     return { status = "unknown", message = failure.message }
   end,
 
