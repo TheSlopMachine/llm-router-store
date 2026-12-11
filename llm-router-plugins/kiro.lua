@@ -1,7 +1,7 @@
 --- @plugin Kiro AI
 --- @author TheSlopMachine
---- @version 5.3.5
---- @plugin_api 1.5
+--- @version 5.4.0
+--- @plugin_api 1.11
 --- @description AWS Kiro models via device login (OAuth2 with proactive refresh)
 --- @allow_host codewhisperer.us-east-1.amazonaws.com
 --- @allow_host oidc.us-east-1.amazonaws.com
@@ -898,32 +898,17 @@ local function retry_after_secs(resp)
   return DEFAULT_RATE_LIMIT_PARK_SECS
 end
 
-local function pick_proxies(ctx, limit)
-  -- Unconfigured providers go direct: only an explicit pool selection
-  -- (dashboard proxy switch) routes through pooled exits.
-  local pool = nil
-  if ctx.provider_config and ctx.provider_config.proxy and ctx.provider_config.proxy.pool ~= "" then
-    pool = ctx.provider_config.proxy.pool
-  end
-  -- The pool acquires exits on demand: it searches for a live proxy when none
-  -- is ready and waits for one. A direct pool, the wait deadline or a
-  -- cancelled request degrade to one direct attempt, never to silence.
-  local res = llm_router.proxies.require({ pool = pool, limit = limit or 3, fallback = "direct" })
-  if not res or #res.proxies == 0 then
-    return { {} }
-  end
-  return res.proxies
-end
+local MAX_EXIT_ATTEMPTS = 3
 
--- One request through the selected pool, for every call that is not
--- generation. A 403 (egress block), a 5xx or a transport fault on one exit
--- moves on to the next; a direct pool yields one direct attempt.
-local function pooled_request(ctx, client, request)
+-- One request through the provider's configured proxy policy, for every call
+-- that is not generation. A 403 (egress block), a 5xx or a transport fault
+-- on one exit moves on to the next; a direct provider yields one attempt.
+local function pooled_request(client, request)
   local resp, err
-  for _, px in ipairs(pick_proxies(ctx, 3)) do
-    request.proxy_url = px.url
+  for _ = 1, MAX_EXIT_ATTEMPTS do
     resp, err = client:request(request)
     if err == nil and resp.status ~= 403 and resp.status < 500 then break end
+    if not client:rotate_proxy() then break end
   end
   return resp, err
 end
@@ -1076,7 +1061,7 @@ local function do_refresh(ctx, data)
   local region = data.region
   if not region or region == "" then region = DEFAULT_REGION end
   local client = llm_router.http_client({})
-  local resp, err = pooled_request(ctx, client, {
+  local resp, err = pooled_request(client, {
     method = "POST",
     url = oidc_url(region, "token"),
     headers = { ["Content-Type"] = "application/json", ["Accept"] = "application/json" },
@@ -1171,8 +1156,6 @@ local ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmH
 
 llm_router.register("kiro", {
   icon = ICON,
-
-  proxy_schema = {},
 
   locales = {
     ["en"] = {
@@ -1288,7 +1271,7 @@ llm_router.register("kiro", {
         -- Short cap: with several credentials an unreachable AWS would otherwise
         -- hold discovery for minutes.
         local client = llm_router.http_client({ timeout_ms = 20000 })
-        local function send(request) return pooled_request(ctx, client, request) end
+        local function send(request) return pooled_request(client, request) end
         for _, url in ipairs(discovery_endpoints(region)) do
           local models = fetch_model_list(send, url, token)
           if models then return with_thinking_variants(models) end
@@ -1322,7 +1305,7 @@ llm_router.register("kiro", {
     local arn = profile_arn_for(credential)
     if arn then target = target .. "&profileArn=" .. arn end
     local client = llm_router.http_client({ timeout_ms = 15000 })
-    local resp, err = pooled_request({ provider_config = provider_config or ctx.provider_config }, client, {
+    local resp, err = pooled_request(client, {
       method = "GET",
       url = target,
       headers = {
@@ -1390,7 +1373,7 @@ llm_router.register("kiro", {
           if type(target.arn) == "string" and target.arn ~= "" then
             fetch_url = fetch_url .. "&profileArn=" .. target.arn
           end
-          local resp, err = pooled_request(ctx, client, {
+          local resp, err = pooled_request(client, {
             method = "GET",
             url = fetch_url,
             headers = {
@@ -1485,7 +1468,7 @@ llm_router.register("kiro", {
       if method == "builder-id" then start_url = BUILDER_START_URL end
 
       local client = llm_router.http_client({})
-      local reg_resp, reg_err = pooled_request(ctx, client, {
+      local reg_resp, reg_err = pooled_request(client, {
         method = "POST",
         url = oidc_url(region, "client/register"),
         headers = { ["Content-Type"] = "application/json" },
@@ -1504,7 +1487,7 @@ llm_router.register("kiro", {
         return start_page("Client registration response was incomplete.", region, start_url, method)
       end
 
-      local dev_resp, dev_err = pooled_request(ctx, client, {
+      local dev_resp, dev_err = pooled_request(client, {
         method = "POST",
         url = oidc_url(region, "device_authorization"),
         headers = { ["Content-Type"] = "application/json" },
@@ -1543,7 +1526,7 @@ llm_router.register("kiro", {
         return start_page("Device login expired. Start again.", state.region, state.start_url, state.method)
       end
       local client = llm_router.http_client({})
-      local resp, err = pooled_request(ctx, client, {
+      local resp, err = pooled_request(client, {
         method = "POST",
         url = oidc_url(state.region, "token"),
         headers = { ["Content-Type"] = "application/json", ["Accept"] = "application/json" },
@@ -1590,23 +1573,24 @@ llm_router.register("kiro", {
     for _, cred in ipairs(llm_router.credentials.list()) do
       llm_router.log("debug", "trying credential", { cred_id = cred.id, model = request.model_name })
       payload.profileArn = profile_arn_for(cred)
-      for _, px in ipairs(pick_proxies(ctx, 3)) do
+      for _ = 1, MAX_EXIT_ATTEMPTS do
         local resp, err = client:request({
           method = "POST",
           url = generate_url(cred, ctx.provider_config),
           headers = generate_headers(cred),
           body = json.encode(payload),
-          proxy_url = px.url,
         })
         if err == nil and resp.status == 200 then
           return assemble_completion(resp.body, thinking, request.model)
         elseif err ~= nil then
           last_err = err
+          if not client:rotate_proxy() then break end
         else
           local action, terr = map_upstream(ctx, resp, cred.id)
           if action == "done" then return nil, terr end
           last_err = terr
           if action == "cred" then break end
+          if not client:rotate_proxy() then break end
         end
       end
     end
@@ -1622,11 +1606,12 @@ llm_router.register("kiro", {
     if alias_err then return nil, alias_err end
     local payload, payload_err = build_payload(request, short_model, thinking, effort)
     if payload_err then return nil, payload_err end
+    local client = llm_router.http_client({ timeout_ms = STREAM_TIMEOUT_MS })
     local last_err = nil
     for _, cred in ipairs(llm_router.credentials.list()) do
       llm_router.log("debug", "trying credential", { cred_id = cred.id, model = request.model })
       payload.profileArn = profile_arn_for(cred)
-      for _, px in ipairs(pick_proxies(ctx, 3)) do
+      for _ = 1, MAX_EXIT_ATTEMPTS do
         local response_id = "kiro-" .. tostring(os.time())
         local created = os.time()
         local buffer = ""
@@ -1652,10 +1637,10 @@ llm_router.register("kiro", {
         local generate = generate_url(cred, ctx.provider_config)
         local _, stream_err = client_stream_raw(
           ctx,
+          client,
           generate_headers(cred),
           payload,
           generate,
-          px.url,
           cred.id,
           st,
           function(bytes)
@@ -1764,6 +1749,7 @@ llm_router.register("kiro", {
           -- A stream that emitted already belongs to that attempt: surface
           -- instead of failing over mid-stream.
           if done then return nil, last_err end
+          if not client:rotate_proxy() then break end
         else
           if thinking and think_state.pending ~= "" then
             if think_state.thinkingMode then
@@ -1796,17 +1782,13 @@ llm_router.register("kiro", {
 
 -- Raw event-stream POST with chunked delivery. Declared after register so
 -- the closure above resolves it at call time, not at load time.
-function client_stream_raw(ctx, headers, payload, url, proxy_url, cred_id, st, on_bytes)
-  -- The router applies timeout_ms to the whole exchange including the body
-  -- read, so the 60s default kills any stream that runs past a minute.
-  local client = llm_router.http_client({ timeout_ms = STREAM_TIMEOUT_MS })
+function client_stream_raw(ctx, client, headers, payload, url, cred_id, st, on_bytes)
   local body = json.encode(payload)
   return client:stream({
     method = "POST",
     url = url,
     headers = headers,
     body = body,
-    proxy_url = proxy_url,
     on_response = function(r)
       if r.status == 200 then return end
       local action, terr = map_upstream(ctx, r, cred_id)

@@ -1,7 +1,7 @@
 --- @plugin OpenCode
 --- @author TheSlopMachine
---- @version 0.1.1
---- @plugin_api 1.9
+--- @version 0.2.0
+--- @plugin_api 1.11
 --- @description The free OpenCode models through the official OpenCode in a container. No key required.
 --- @license MIT
 --- @allow_host opencode.ai

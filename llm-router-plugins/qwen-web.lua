@@ -1,7 +1,7 @@
 --- @plugin Qwen Web
 --- @author TheSlopMachine
---- @version 0.3.4
---- @plugin_api 1.9
+--- @version 0.4.0
+--- @plugin_api 1.11
 --- @description Qwen web chat (chat.qwen.ai) with your account through a headless browser in Docker: streaming, thinking, web search
 --- @license MIT
 --- @allow_host chat.qwen.ai
@@ -260,7 +260,7 @@ local function container_spec()
     image = IMAGE,
     ports = { PORT },
     restart = "on_failure",
-    -- Node's fetch ignores the gateway proxy variables, so the probe stays local.
+    -- Health probe hits loopback 127.0.0.1 directly.
     health = {
       command = { "node", "-e", "fetch('http://127.0.0.1:" .. PORT .. "/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))" },
       interval_seconds = 5,
@@ -371,8 +371,21 @@ local function session_from(email, response, previous)
   return session, nil
 end
 
+local MAX_EXIT_ATTEMPTS = 3
+
+local function auth_request(request)
+  local c = client()
+  local response, fault
+  for _ = 1, MAX_EXIT_ATTEMPTS do
+    response, fault = c:request(request)
+    if fault == nil and response.status < 500 then break end
+    if not c:rotate_proxy() then break end
+  end
+  return response, fault
+end
+
 local function sign_in(email, password_hash)
-  local response, fault = client():request({
+  local response, fault = auth_request({
     method = "POST", url = AUTH_BASE .. "/api/v2/auths/signin",
     headers = auth_headers(),
     body = json.encode({ email = email, password = password_hash }),
@@ -384,7 +397,7 @@ end
 local function refresh(email, previous)
   local headers = auth_headers()
   headers["cookie"] = "refresh_token=" .. previous.refresh_token
-  local response, fault = client():request({
+  local response, fault = auth_request({
     method = "GET", url = AUTH_BASE .. "/api/v2/auths/refresh", headers = headers,
   })
   if fault ~= nil then return nil, problem("unavailable", fault.message) end

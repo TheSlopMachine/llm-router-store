@@ -1,7 +1,7 @@
 --- @plugin Claude
 --- @author TheSlopMachine
---- @version 0.3.1
---- @plugin_api 1.9
+--- @version 0.4.0
+--- @plugin_api 1.11
 --- @description Claude models with an Anthropic API key or with your own Claude subscription. The subscription runs the official Claude Code in a container.
 --- @license MIT
 --- @allow_host api.anthropic.com
@@ -712,6 +712,18 @@ local function api_outcome(ctx, request, credential_entry, status, headers, body
   return "next", { message = message, code = "upstream_error", status = 502 }
 end
 
+local MAX_EXIT_ATTEMPTS = 3
+
+local function api_request_with_retry(client, request)
+  local response, fault
+  for _ = 1, MAX_EXIT_ATTEMPTS do
+    response, fault = client:request(request)
+    if fault == nil and (response.status < 500 or response.status == 529) then break end
+    if not client:rotate_proxy() then break end
+  end
+  return response, fault
+end
+
 local function api_headers(credential_entry)
   return {
     ["content-type"] = "application/json",
@@ -727,7 +739,7 @@ local function api_complete(ctx, request, credentials)
   local client = llm_router.http_client({ timeout_ms = STREAM_TIMEOUT_MS })
   local last_error = nil
   for _, credential_entry in ipairs(credentials) do
-    local response, fault = client:request({ method = "POST", url = API_URL .. "/messages", headers = api_headers(credential_entry), body = body })
+    local response, fault = api_request_with_retry(client, { method = "POST", url = API_URL .. "/messages", headers = api_headers(credential_entry), body = body })
     if fault ~= nil then
       last_error = fault
     elseif response.status == 200 then
@@ -752,91 +764,100 @@ local function api_stream(ctx, request, credentials, emit)
     local id = "chatcmpl-" .. llm_router.random_hex(12)
     local created = os.time()
     local started = false
-    local rejected = nil
-    local stream_error = nil
-    -- block_calls maps a stream block index to its tool call index.
-    local block_calls = {}
-    local call_arguments = {}
-    local call_count = 0
-    local usage = {}
-    local stop_reason = nil
+    for _ = 1, MAX_EXIT_ATTEMPTS do
+      local rejected = nil
+      local stream_error = nil
+      -- block_calls maps a stream block index to its tool call index.
+      local block_calls = {}
+      local call_arguments = {}
+      local call_count = 0
+      local usage = {}
+      local stop_reason = nil
 
-    local function chunk(delta, finish)
-      if not started then
-        delta.role = "assistant"
-        started = true
+      local function chunk(delta, finish)
+        if not started then
+          delta.role = "assistant"
+          started = true
+        end
+        return { id = id, object = "chat.completion.chunk", created = created, model = request.model,
+          choices = { { index = 0, delta = delta, finish_reason = finish } } }
       end
-      return { id = id, object = "chat.completion.chunk", created = created, model = request.model,
-        choices = { { index = 0, delta = delta, finish_reason = finish } } }
-    end
 
-    local _, fault = client:stream({
-      method = "POST", url = API_URL .. "/messages", headers = api_headers(credential_entry), body = body,
-      on_response = function(head)
-        if head.status ~= 200 then
-          rejected = head
-          return { message = "anthropic status " .. tostring(head.status), code = "upstream_error", status = 502 }
-        end
-      end,
-      on_line = function(line)
-        local data = string.match(line, "^data: (.*)$")
-        if data == nil then return end
-        local event = decode(data)
-        if event == nil then return end
-        if event.type == "message_start" then
-          local start = (event.message or {}).usage or {}
-          usage.input_tokens = start.input_tokens or 0
-          usage.cache_read_input_tokens = start.cache_read_input_tokens or 0
-          usage.cache_creation_input_tokens = start.cache_creation_input_tokens or 0
-        elseif event.type == "content_block_start" then
-          local block = event.content_block or {}
-          if block.type == "tool_use" then
-            local index = call_count
-            block_calls[event.index] = index
-            call_count = call_count + 1
-            emit(chunk({ tool_calls = { { index = index, id = block.id, type = "function", ["function"] = { name = block.name, arguments = "" } } } }))
+      local _, fault = client:stream({
+        method = "POST", url = API_URL .. "/messages", headers = api_headers(credential_entry), body = body,
+        on_response = function(head)
+          if head.status ~= 200 then
+            rejected = head
+            return { message = "anthropic status " .. tostring(head.status), code = "upstream_error", status = 502 }
           end
-        elseif event.type == "content_block_delta" then
-          local delta = event.delta or {}
-          if delta.type == "text_delta" and delta.text ~= "" then
-            emit(chunk({ content = delta.text }))
-          elseif delta.type == "thinking_delta" and (delta.thinking or "") ~= "" then
-            emit(chunk({ reasoning_content = delta.thinking }))
-          elseif delta.type == "input_json_delta" and (delta.partial_json or "") ~= "" and block_calls[event.index] ~= nil then
-            call_arguments[block_calls[event.index]] = true
-            emit(chunk({ tool_calls = { { index = block_calls[event.index], ["function"] = { arguments = delta.partial_json } } } }))
+        end,
+        on_line = function(line)
+          local data = string.match(line, "^data: (.*)$")
+          if data == nil then return end
+          local event = decode(data)
+          if event == nil then return end
+          if event.type == "message_start" then
+            local start = (event.message or {}).usage or {}
+            usage.input_tokens = start.input_tokens or 0
+            usage.cache_read_input_tokens = start.cache_read_input_tokens or 0
+            usage.cache_creation_input_tokens = start.cache_creation_input_tokens or 0
+          elseif event.type == "content_block_start" then
+            local block = event.content_block or {}
+            if block.type == "tool_use" then
+              local index = call_count
+              block_calls[event.index] = index
+              call_count = call_count + 1
+              emit(chunk({ tool_calls = { { index = index, id = block.id, type = "function", ["function"] = { name = block.name, arguments = "" } } } }))
+            end
+          elseif event.type == "content_block_delta" then
+            local delta = event.delta or {}
+            if delta.type == "text_delta" and delta.text ~= "" then
+              emit(chunk({ content = delta.text }))
+            elseif delta.type == "thinking_delta" and (delta.thinking or "") ~= "" then
+              emit(chunk({ reasoning_content = delta.thinking }))
+            elseif delta.type == "input_json_delta" and (delta.partial_json or "") ~= "" and block_calls[event.index] ~= nil then
+              call_arguments[block_calls[event.index]] = true
+              emit(chunk({ tool_calls = { { index = block_calls[event.index], ["function"] = { arguments = delta.partial_json } } } }))
+            end
+          elseif event.type == "message_delta" then
+            if event.delta ~= nil and event.delta.stop_reason ~= nil then stop_reason = event.delta.stop_reason end
+            if event.usage ~= nil then usage.output_tokens = event.usage.output_tokens end
+          elseif event.type == "error" then
+            stream_error = event.error or {}
           end
-        elseif event.type == "message_delta" then
-          if event.delta ~= nil and event.delta.stop_reason ~= nil then stop_reason = event.delta.stop_reason end
-          if event.usage ~= nil then usage.output_tokens = event.usage.output_tokens end
-        elseif event.type == "error" then
-          stream_error = event.error or {}
+        end,
+      })
+      if rejected ~= nil then
+        local outcome, failure = api_outcome(ctx, request, credential_entry, rejected.status, rejected.headers, rejected.body)
+        if outcome == "fail" then return failure, false end
+        last_error = failure
+        if not started and rejected.status >= 500 and rejected.status ~= 529 and client:rotate_proxy() then
+          -- Retry on next exit.
+        else
+          break
         end
-      end,
-    })
-    if rejected ~= nil then
-      local outcome, failure = api_outcome(ctx, request, credential_entry, rejected.status, rejected.headers, rejected.body)
-      if outcome == "fail" then return failure, false end
-      last_error = failure
-    elseif fault ~= nil and not started then
-      last_error = fault
-    elseif fault ~= nil then
-      return fault, false
-    elseif stream_error ~= nil then
-      local failure = { message = "anthropic stream error: " .. tostring(stream_error.message or stream_error.type), code = "upstream_error", status = 502 }
-      if stream_error.type == "overloaded_error" then failure.code = "overloaded" end
-      if started then return failure, false end
-      last_error = failure
-    else
-      -- A call without input streams no arguments: clients expect "{}".
-      for index = 0, call_count - 1 do
-        if not call_arguments[index] then
-          emit(chunk({ tool_calls = { { index = index, ["function"] = { arguments = "{}" } } } }))
+      elseif fault ~= nil and not started then
+        last_error = fault
+        if not client:rotate_proxy() then break end
+      elseif fault ~= nil then
+        return fault, false
+      elseif stream_error ~= nil then
+        local failure = { message = "anthropic stream error: " .. tostring(stream_error.message or stream_error.type), code = "upstream_error", status = 502 }
+        if stream_error.type == "overloaded_error" then failure.code = "overloaded" end
+        if started then return failure, false end
+        last_error = failure
+        break
+      else
+        -- A call without input streams no arguments: clients expect "{}".
+        for index = 0, call_count - 1 do
+          if not call_arguments[index] then
+            emit(chunk({ tool_calls = { { index = index, ["function"] = { arguments = "{}" } } } }))
+          end
         end
+        emit(chunk({}, FINISH_REASONS[stop_reason or ""] or "stop"))
+        emit({ id = id, object = "chat.completion.chunk", created = created, model = request.model, choices = json.array({}), usage = openai_usage(usage) })
+        return nil, false
       end
-      emit(chunk({}, FINISH_REASONS[stop_reason or ""] or "stop"))
-      emit({ id = id, object = "chat.completion.chunk", created = created, model = request.model, choices = json.array({}), usage = openai_usage(usage) })
-      return nil, false
     end
   end
   return last_error, true
@@ -914,7 +935,7 @@ end
 
 local function api_models(credential_entry)
   local client = llm_router.http_client({ timeout_ms = 30000 })
-  local response, fault = client:request({ method = "GET", url = API_URL .. "/models?limit=1000", headers = api_headers(credential_entry) })
+  local response, fault = api_request_with_retry(client, { method = "GET", url = API_URL .. "/models?limit=1000", headers = api_headers(credential_entry) })
   if fault ~= nil then return nil, fault end
   if response.status ~= 200 then
     return nil, { message = "anthropic models status " .. tostring(response.status), code = "upstream_error", status = 502 }
@@ -1040,7 +1061,7 @@ end
 
 local function api_health(credential_entry)
   local client = llm_router.http_client({ timeout_ms = 15000 })
-  local response, fault = client:request({ method = "GET", url = API_URL .. "/models?limit=1", headers = api_headers(credential_entry) })
+  local response, fault = api_request_with_retry(client, { method = "GET", url = API_URL .. "/models?limit=1", headers = api_headers(credential_entry) })
   if fault ~= nil then return { status = "unknown", message = "probe failed" } end
   if response.status == 200 then return { status = "healthy" } end
   if response.status == 401 or response.status == 403 then return { status = "unhealthy", message = "rejected key" } end
@@ -1066,7 +1087,7 @@ local function probe_model(ctx, model_ref)
   local payload = api_payload(request, false)
   local client = llm_router.http_client({ timeout_ms = 60000 })
   for _, credential_entry in ipairs(api_keys) do
-    local response, fault = client:request({ method = "POST", url = API_URL .. "/messages", headers = api_headers(credential_entry), body = json.encode(payload) })
+    local response, fault = api_request_with_retry(client, { method = "POST", url = API_URL .. "/messages", headers = api_headers(credential_entry), body = json.encode(payload) })
     if fault == nil then
       tried = tried + 1
       if response.status == 200 then return { status = "healthy", response = "ok" } end

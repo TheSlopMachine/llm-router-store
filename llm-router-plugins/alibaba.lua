@@ -1,7 +1,7 @@
 --- @plugin Alibaba Model Studio
 --- @author TheSlopMachine
---- @version 0.1.2
---- @plugin_api 1.5
+--- @version 0.2.0
+--- @plugin_api 1.11
 --- @description (beta) Alibaba Cloud Model Studio (DashScope, OpenAI-compatible mode): Qwen, DeepSeek, GLM and Kimi chat with thinking control, tools, image input, embeddings
 --- @allow_host dashscope-intl.aliyuncs.com
 --- @allow_host dashscope.aliyuncs.com
@@ -163,29 +163,17 @@ end
 -- Proxies
 -- ---------------------------------------------------------------------------
 
-local function pick_proxies(ctx, limit)
-  -- Unconfigured providers go direct: only an explicit pool selection
-  -- (dashboard proxy switch) routes through pooled exits.
-  local pool = nil
-  if ctx.provider_config and ctx.provider_config.proxy and ctx.provider_config.proxy.pool ~= "" then
-    pool = ctx.provider_config.proxy.pool
-  end
-  local res = llm_router.proxies.require({ pool = pool, limit = limit or 3, fallback = "direct" })
-  if not res or #res.proxies == 0 then
-    return { {} }
-  end
-  return res.proxies
-end
+local MAX_EXIT_ATTEMPTS = 3
 
--- One request through the selected pool, for every call that is not
--- generation. A 403, a 5xx or a transport fault on one exit moves on to the
--- next; a direct pool yields one direct attempt.
-local function pooled_request(ctx, client, request)
+-- One request through the provider's configured proxy policy, for every call
+-- that is not generation. A 403, a 5xx or a transport fault on one exit moves
+-- on to the next; a direct provider yields one attempt.
+local function pooled_request(client, request)
   local resp, err
-  for _, px in ipairs(pick_proxies(ctx, 3)) do
-    request.proxy_url = px.url
+  for _ = 1, MAX_EXIT_ATTEMPTS do
     resp, err = client:request(request)
     if err == nil and resp.status ~= 403 and resp.status < 500 then break end
+    if not client:rotate_proxy() then break end
   end
   return resp, err
 end
@@ -285,7 +273,7 @@ local function classify(ctx, cred, model_name, resp, err)
 end
 
 -- Credential x exit loop shared by every generation path.
-local function attempt(ctx, model_name, send)
+local function attempt(client, model_name, send)
   local usable, total, min_wait, entry = plan_credentials(model_name)
   if total == 0 then
     return nil, error_of("no Alibaba Model Studio keys configured", "server_error", 503)
@@ -299,12 +287,13 @@ local function attempt(ctx, model_name, send)
     llm_router.log("debug", "trying credential", { cred_id = cred.id, model = model_name })
     local key = api_key_of(cred.data)
     local action, value = nil, nil
-    for _, px in ipairs(pick_proxies(ctx, 3)) do
-      action, value = send(cred, key, px.url)
+    for _ = 1, MAX_EXIT_ATTEMPTS do
+      action, value = send(cred, key)
       if action == "ok" then return value end
       if action == "stop" then return nil, value end
       last_err = value
       if action == "cred" then break end
+      if not client:rotate_proxy() then break end
     end
     if action == "server" then break end
   end
@@ -523,10 +512,10 @@ end
 -- only); DashScope's /api/v1/models describes them (context, output cap,
 -- modalities, features, capabilities). A listed id without a description is
 -- skipped: nothing says what it is.
-local function catalog_by_id(ctx, client, cred)
+local function catalog_by_id(client, cred)
   local by_id = {}
   for page = 1, 6 do
-    local resp, err = pooled_request(ctx, client, {
+    local resp, err = pooled_request(client, {
       method = "GET",
       url = host_of(cred) .. "/api/v1/models?page_size=100&page_no=" .. tostring(page),
       headers = bearer(api_key_of(cred.data)),
@@ -624,8 +613,6 @@ local ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgBAMAAACBVGfH
 llm_router.register("alibaba", {
   icon = ICON,
 
-  proxy_schema = {},
-
   locales = {
     ["en"] = {
       ["alibaba.subtitle"] = "Create an API key in Model Studio. Keys, models and quotas belong to one region.",
@@ -688,7 +675,7 @@ llm_router.register("alibaba", {
     local client = llm_router.http_client({ timeout_ms = 20000 })
     local ids, winner, failures, last_status = nil, nil, {}, 502
     for _, cred in ipairs(creds) do
-      local resp, err = pooled_request(ctx, client, { method = "GET", url = base_of(cred) .. "/models", headers = bearer(api_key_of(cred.data)) })
+      local resp, err = pooled_request(client, { method = "GET", url = base_of(cred) .. "/models", headers = bearer(api_key_of(cred.data)) })
       local reason = nil
       if err then
         reason = "request failed: " .. ((type(err) == "table" and err.message) or tostring(err))
@@ -718,7 +705,7 @@ llm_router.register("alibaba", {
         status = last_status,
       }
     end
-    local meta = catalog_by_id(ctx, client, winner)
+    local meta = catalog_by_id(client, winner)
     local infos = {}
     for _, id in ipairs(ids) do
       -- "vendor/model" ids (kimi/kimi-k3, ZHIPU/GLM-5.3) are third-party
@@ -739,7 +726,7 @@ llm_router.register("alibaba", {
     local key = api_key_of(credential and credential.data)
     if key == "" then return { status = "unhealthy", message = "api_key is required" } end
     local client = llm_router.http_client({ timeout_ms = 15000 })
-    local resp, err = pooled_request(ctx, client, { method = "GET", url = base_of(credential) .. "/models", headers = bearer(key) })
+    local resp, err = pooled_request(client, { method = "GET", url = base_of(credential) .. "/models", headers = bearer(key) })
     if err then
       return { status = "unknown", message = (type(err) == "table" and err.message) or "request failed" }
     end
@@ -771,7 +758,7 @@ llm_router.register("alibaba", {
         seen_unknown = seen_unknown or "api_key is required"
       else
         tried = tried + 1
-        local resp, err = pooled_request(ctx, client, { method = "GET", url = base_of(cred) .. "/models/" .. model_name, headers = bearer(key) })
+        local resp, err = pooled_request(client, { method = "GET", url = base_of(cred) .. "/models/" .. model_name, headers = bearer(key) })
         if err then
           seen_unknown = seen_unknown or ((type(err) == "table" and err.message) or "request failed")
         elseif resp.status == 200 then
@@ -797,13 +784,12 @@ llm_router.register("alibaba", {
     if perr then return nil, perr end
     local body = json.encode(payload)
     local client = llm_router.http_client({ timeout_ms = 300000 })
-    local resp, err = attempt(ctx, request.model_name, function(cred, key, proxy_url)
+    local resp, err = attempt(client, request.model_name, function(cred, key)
       local r, e = client:request({
         method = "POST",
         url = base_of(cred) .. "/chat/completions",
         headers = bearer(key, "application/json"),
         body = body,
-        proxy_url = proxy_url,
       })
       return classify(ctx, cred, request.model_name, r, e)
     end)
@@ -832,14 +818,13 @@ llm_router.register("alibaba", {
     local full_model = request.model
     local hide_reasoning = reasoning_excluded(request)
     local emitted = false
-    local _, err = attempt(ctx, request.model_name, function(cred, key, proxy_url)
+    local _, err = attempt(client, request.model_name, function(cred, key)
       local action, value = nil, nil
       local _, stream_err = client:stream({
         method = "POST",
         url = base_of(cred) .. "/chat/completions",
         headers = bearer(key, "application/json"),
         body = body,
-        proxy_url = proxy_url,
         on_response = function(r)
           if r.status == 200 then return nil end
           action, value = classify(ctx, cred, request.model_name, r, nil)
@@ -879,13 +864,12 @@ llm_router.register("alibaba", {
   embed = function(ctx, request)
     local body = json.encode(embed_payload(request))
     local client = llm_router.http_client({ timeout_ms = 120000 })
-    local resp, err = attempt(ctx, request.model_name, function(cred, key, proxy_url)
+    local resp, err = attempt(client, request.model_name, function(cred, key)
       local r, e = client:request({
         method = "POST",
         url = base_of(cred) .. "/embeddings",
         headers = bearer(key, "application/json"),
         body = body,
-        proxy_url = proxy_url,
       })
       return classify(ctx, cred, request.model_name, r, e)
     end)

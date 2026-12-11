@@ -1,7 +1,7 @@
 --- @plugin Codex
 --- @author TheSlopMachine
---- @version 0.1.2
---- @plugin_api 1.9
+--- @version 0.2.0
+--- @plugin_api 1.11
 --- @description OpenAI models with your own ChatGPT plan. The official Codex runs in a container.
 --- @license MIT
 --- @allow_host chatgpt.com

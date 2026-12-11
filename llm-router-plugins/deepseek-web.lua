@@ -1,7 +1,7 @@
 --- @plugin DeepSeek Web
 --- @author TheSlopMachine
---- @version 0.3.2
---- @plugin_api 1.8
+--- @version 0.4.0
+--- @plugin_api 1.11
 --- @description DeepSeek web chat through ds-web-server in a Docker container: thinking, streaming, tools, files, web search
 --- @license MIT
 --- @allow_host chat.deepseek.com
@@ -43,8 +43,8 @@ local MAX_PARK_SECONDS = 90 * 24 * 3600
 
 -- The Android app identity: from a European address the CloudFront WAF
 -- challenges the web identity at sign-in and lets the app identity through.
--- The container reads the gateway proxy from HTTPS_PROXY. Search runs only
--- on request.
+-- Container traffic routes through the router's transparent proxy. Search runs
+-- only on request.
 local CORE_SETTINGS = {
   { "emulation", "okhttp4_12" },
   { "user_agent", "DeepSeek/2.5.0 Android/35" },
@@ -92,7 +92,7 @@ local function container_spec()
     files = { [CONFIG_PATH] = config_toml(state_secrets()) },
     restart = "on_failure",
     -- The port opens before the server answers. "-Y off": the health probe
-    -- must not go through the gateway proxy.
+    -- hits loopback directly.
     health = {
       command = { "wget", "-q", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:" .. PORT .. "/health" },
       interval_seconds = 2,

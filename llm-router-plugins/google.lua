@@ -1,12 +1,11 @@
 --- @plugin Google AI Studio
 --- @author TheSlopMachine
---- @version 6.1.3
---- @plugin_api 1.6
+--- @version 6.2.0
+--- @plugin_api 1.11
 --- @allow_host generativelanguage.googleapis.com
 --- @description Google Gemini models via the AI Studio API: chat, streaming, tools, embeddings, speech, transcription and image generation
 
 -- Provider configuration read from ctx.provider_config (all optional):
---   proxy.pool                    dashboard proxy switch; absent means direct
 --   disable_failed_credentials    dashboard switch; rejected keys are disabled instead of parked
 --   google_tools                  built-in tools to enable on every request, e.g. {"googleSearch"}
 --   mix_builtin_tools             Gemini 3+ only: allow built-in tools next to function tools
@@ -114,14 +113,6 @@ local function shallow_copy(t)
     out[k] = v
   end
   return out
-end
-
--- Proxy URLs may embed user:pass@; never persist those.
-local function redact_url(url)
-  if type(url) ~= "string" or url == "" then
-    return "direct"
-  end
-  return (url:gsub("^(%a[%w+.-]*://)[^/@]*@", "%1***@"))
 end
 
 local function url_encode(s)
@@ -581,53 +572,7 @@ end
 -- Proxy exits
 -- ---------------------------------------------------------------------------
 
--- Unconfigured providers go direct: only an explicit pool selection (the
--- dashboard proxy switch) routes through pooled exits.
-local function pool_of(ctx)
-  local cfg = ctx.provider_config
-  if
-    type(cfg) == "table"
-    and type(cfg.proxy) == "table"
-    and type(cfg.proxy.pool) == "string"
-    and cfg.proxy.pool ~= ""
-  then
-    return cfg.proxy.pool
-  end
-  return nil
-end
-
--- Exits for one credential's attempts. A direct provider yields {{}}: one
--- attempt with no proxy_url. A configured pool never falls back to direct:
--- Gemini rejects unsupported regions, so a direct attempt would only fail
--- later with a location block.
-local function pick_proxies(ctx, limit, exclude)
-  local pool = pool_of(ctx)
-  local options = { pool = pool, countries = PROXY_COUNTRIES, limit = limit or 3, fallback = "fail" }
-  if pool ~= nil and type(exclude) == "table" and #exclude > 0 then
-    options.exclude = exclude
-  end
-  local ok, result, code = pcall(llm_router.proxies.require, options)
-  if not ok then
-    llm_router.log("error", "proxy acquisition fails", { reason = trunc(result, 500), operation = "proxies_require" })
-    return nil, error_of("proxy acquisition failed", "server_error", 500)
-  end
-  if result == nil then
-    if code == "disabled" then
-      return nil, error_of("router proxy pools are disabled but this provider is set to use one", "server_error", 503)
-    elseif code == "timeout" then
-      return nil, error_of("no live proxy exit became available in time", "server_error", 503)
-    elseif code == "no_match" then
-      return nil, error_of("proxy pool has no matching exit for gemini", "server_error", 503)
-    elseif code == "canceled" then
-      return nil, error_of("request cancelled while waiting for a proxy", "server_error", 499)
-    end
-    return nil, error_of("proxy acquisition failed: " .. tostring(code), "server_error", 503)
-  end
-  if result.direct == true or type(result.proxies) ~= "table" or #result.proxies == 0 then
-    return { {} }
-  end
-  return result.proxies
-end
+local GEO_ROTATE_COOLDOWN_SECS = 600
 
 -- ---------------------------------------------------------------------------
 -- Schema translation (OpenAI JSON Schema -> Gemini Schema subset)
@@ -2155,18 +2100,26 @@ local function fault_reason(fault)
 end
 
 -- Returns (error, retry_on_next_exit). Only proxied-leg faults the router
--- marks retryable move on to the next exit; a direct fault or a timeout would
--- fail identically on the next attempt.
-local function classify_transport(env, fault, started, timeout_ms, cred_id, proxy_url)
+-- marks retryable move on to the next exit; a direct fault, a pool
+-- unavailability fault, or a timeout would fail identically on the next attempt.
+local function classify_transport(env, fault, started, timeout_ms, cred_id)
   fault = type(fault) == "table" and fault or { message = tostring(fault) }
   local keys = {
     operation = env.op,
     model = env.model,
     cred_id = cred_id,
     reason = fault_reason(fault),
-    proxy_url = redact_url(proxy_url),
     event = "http_error",
   }
+  if fault.reason == "proxy_disabled" then
+    return error_of("router proxy pools are disabled but this provider is set to use one", "server_error", 503), false
+  end
+  if fault.reason == "proxy_timeout" then
+    return error_of("no live proxy exit became available in time", "server_error", 503), false
+  end
+  if fault.reason == "no_proxy" then
+    return error_of("proxy pool has no matching exit for gemini", "server_error", 503), false
+  end
   if is_timeout(fault, started, timeout_ms) then
     llm_router.log("error", "upstream request timed out", keys)
     return error_of(
@@ -2187,7 +2140,7 @@ end
 
 -- Drives credentials x exits for one request. spec fields:
 --   op, model (router id for logs), name (bare model), timeout_ms, exit_limit
---   attempt(env, client, key, proxy_url, cred) -> kind, value, tag
+--   attempt(env, client, key, cred) -> kind, value, tag
 -- where kind is "ok" (value is the result), "done" (value is the terminal
 -- error), "next_cred", "retry_exit" (value is the error to remember) or
 -- "transport" (value is the http_client fault). Returns result, err.
@@ -2207,28 +2160,24 @@ local function run(ctx, spec)
     return nil, error_of("no usable google credentials", "server_error", 503)
   end
   local client = llm_router.http_client({ timeout_ms = spec.timeout_ms })
-  local last_err, attempts, bad_exits = nil, 0, {}
+  local last_err, attempts = nil, 0
+  local exit_limit = spec.exit_limit or 3
   for _, cred in ipairs(usable) do
     local key = api_key_of(cred.data)
     if key == "" then
       llm_router.log("warn", "credential has no api key", { operation = env.op, cred_id = cred.id })
       last_err = last_err or error_of("google credential has no api_key", "authentication_error", 401)
     else
-      local exits, perr = pick_proxies(ctx, spec.exit_limit or 3, bad_exits)
-      if not exits then
-        return nil, perr
-      end
-      for _, px in ipairs(exits) do
+      for _ = 1, exit_limit do
         attempts = attempts + 1
         llm_router.log("debug", "trying credential", {
           operation = env.op,
           model = env.model,
           cred_id = cred.id,
           attempt = attempts,
-          proxy_url = redact_url(px.url),
         })
         local started = os.time()
-        local kind, value, tag = spec.attempt(env, client, key, px.url, cred)
+        local kind, value, tag = spec.attempt(env, client, key, cred)
         if kind == "ok" then
           llm_router.log(
             "debug",
@@ -2239,21 +2188,22 @@ local function run(ctx, spec)
         elseif kind == "done" then
           return nil, value
         elseif kind == "transport" then
-          local terr, retry = classify_transport(env, value, started, spec.timeout_ms, cred.id, px.url)
+          local terr, retry = classify_transport(env, value, started, spec.timeout_ms, cred.id)
           if not retry then
             return nil, terr
           end
           last_err = terr
-          if px.url then
-            bad_exits[#bad_exits + 1] = px.url
+          if not client:rotate_proxy() then
+            break
           end
         else
           last_err = value or last_err
           if kind == "next_cred" then
             break
           end
-          if tag == "geo" and px.url then
-            bad_exits[#bad_exits + 1] = px.url
+          local rotated = client:rotate_proxy(tag == "geo" and { cooldown_seconds = GEO_ROTATE_COOLDOWN_SECS } or nil)
+          if not rotated then
+            break
           end
         end
       end
@@ -2270,13 +2220,12 @@ local function run(ctx, spec)
   return nil, exhausted
 end
 
-local function post_json(client, url, key, payload, proxy_url)
+local function post_json(client, url, key, payload)
   return client:request({
     method = "POST",
     url = url,
     headers = { ["x-goog-api-key"] = key, ["Content-Type"] = "application/json" },
     body = json.encode(payload),
-    proxy_url = proxy_url,
   })
 end
 
@@ -2315,26 +2264,25 @@ end
 -- attempt. Returns resp, err.
 local function metadata_get(ctx, key, path)
   local client = llm_router.http_client({ timeout_ms = META_TIMEOUT_MS })
-  local function get(proxy_url)
-    return client:request({
+  local resp, err
+  for _ = 1, 3 do
+    resp, err = client:request({
       method = "GET",
       url = BASE_URL .. path,
       headers = { ["x-goog-api-key"] = key },
-      proxy_url = proxy_url,
     })
-  end
-  if pool_of(ctx) == nil then
-    return get(nil)
-  end
-  local exits, perr = pick_proxies(ctx, 3)
-  if not exits then
-    return nil, perr
-  end
-  local resp, err
-  for _, px in ipairs(exits) do
-    resp, err = get(px.url)
-    if err == nil and not is_geo_block(resp.status, tostring(resp.body or ""):lower()) and resp.status < 500 then
-      break
+    if err ~= nil then
+      if type(err) ~= "table" or err.retryable ~= true or not client:rotate_proxy() then
+        break
+      end
+    else
+      local geo = is_geo_block(resp.status, tostring(resp.body or ""):lower())
+      if not geo and resp.status < 500 then
+        break
+      end
+      if not client:rotate_proxy(geo and { cooldown_seconds = GEO_ROTATE_COOLDOWN_SECS } or nil) then
+        break
+      end
     end
   end
   return resp, err
@@ -2623,16 +2571,12 @@ end
 local function probe_generation(ctx, key, name, endpoint)
   local url, payload = probe_request(endpoint, name)
   local client = llm_router.http_client({ timeout_ms = PROBE_TIMEOUT_MS })
-  local exits, perr = pick_proxies(ctx, 2)
-  if not exits then
-    return nil, { kind = "other", message = perr.message }
-  end
   local last = { kind = "other", message = "probe failed" }
-  for _, px in ipairs(exits) do
-    local resp, err = post_json(client, url, key, payload, px.url)
+  for _ = 1, 2 do
+    local resp, err = post_json(client, url, key, payload)
     if err ~= nil then
       last = { kind = "transport", message = fault_reason(err) }
-      if type(err) ~= "table" or err.retryable ~= true then
+      if type(err) ~= "table" or err.retryable ~= true or not client:rotate_proxy() then
         return nil, last
       end
     elseif resp.status == 200 then
@@ -2640,6 +2584,10 @@ local function probe_generation(ctx, key, name, endpoint)
     else
       last = classify_probe_failure(resp.status, resp.body)
       if last.kind ~= "geo" and last.kind ~= "provider" then
+        return nil, last
+      end
+      local rotated = client:rotate_proxy(last.kind == "geo" and { cooldown_seconds = GEO_ROTATE_COOLDOWN_SECS } or nil)
+      if not rotated then
         return nil, last
       end
     end
@@ -2826,7 +2774,10 @@ end
 llm_router.register("google", {
   icon = "https://www.gstatic.com/lamda/images/favicon_v1_150160cddff7f294ce30.svg",
 
-  proxy_schema = {},
+  proxy = {
+    default_countries = PROXY_COUNTRIES,
+    allow_direct_fallback = false,
+  },
 
   locales = {
     ["en"] = {
@@ -2967,8 +2918,8 @@ llm_router.register("google", {
       model = request.model,
       name = name,
       timeout_ms = CHAT_TIMEOUT_MS,
-      attempt = function(env, client, key, proxy_url, cred)
-        local resp, call_err = post_json(client, url, key, payload, proxy_url)
+      attempt = function(env, client, key, cred)
+        local resp, call_err = post_json(client, url, key, payload)
         return unary_outcome(env, resp, call_err, cred, function(g)
           log_grounding_result(env, g)
           return assemble_completion(g, request.model, sig_in_id, reasoning_excluded(request))
@@ -3003,7 +2954,7 @@ llm_router.register("google", {
       model = full_model,
       name = name,
       timeout_ms = STREAM_TIMEOUT_MS,
-      attempt = function(env, client, key, proxy_url, cred)
+      attempt = function(env, client, key, cred)
         local started = os.time()
         local st = {
           seq = { n = 0 },
@@ -3124,7 +3075,6 @@ llm_router.register("google", {
           url = url,
           headers = { ["x-goog-api-key"] = key, ["Content-Type"] = "application/json" },
           body = json.encode(payload),
-          proxy_url = proxy_url,
           on_response = function(r)
             if r.status == 200 then
               return nil
@@ -3228,8 +3178,8 @@ llm_router.register("google", {
       model = request.model,
       name = name,
       timeout_ms = MEDIA_TIMEOUT_MS,
-      attempt = function(env, client, key, proxy_url, cred)
-        local resp, call_err = post_json(client, url, key, payload, proxy_url)
+      attempt = function(env, client, key, cred)
+        local resp, call_err = post_json(client, url, key, payload)
         return unary_outcome(env, resp, call_err, cred, function(g)
           local inline = find_inline_data(g, "audio/")
           if not inline then
@@ -3323,8 +3273,8 @@ llm_router.register("google", {
       model = request.model,
       name = name,
       timeout_ms = MEDIA_TIMEOUT_MS,
-      attempt = function(env, client, key, proxy_url, cred)
-        local resp, call_err = post_json(client, url, key, payload, proxy_url)
+      attempt = function(env, client, key, cred)
+        local resp, call_err = post_json(client, url, key, payload)
         return unary_outcome(env, resp, call_err, cred, function(g)
           local cand = type(g.candidates) == "table" and g.candidates[1] or nil
           local out = { text = {}, reasoning = {}, toolcalls = {} }
@@ -3386,13 +3336,13 @@ llm_router.register("google", {
       model = request.model,
       name = name,
       timeout_ms = MEDIA_TIMEOUT_MS,
-      attempt = function(env, client, key, proxy_url, cred)
+      attempt = function(env, client, key, cred)
         -- One upstream call per requested image: image models do not take
         -- candidateCount. A failed batch restarts on the next attempt; partial
         -- images are discarded, never half-returned.
         local data = {}
         for _ = 1, n do
-          local resp, call_err = post_json(client, url, key, payload, proxy_url)
+          local resp, call_err = post_json(client, url, key, payload)
           local kind, value, tag = unary_outcome(env, resp, call_err, cred, function(g)
             local inline = find_inline_data(g, "image/")
             if not inline then
@@ -3444,14 +3394,14 @@ llm_router.register("google", {
       model = request.model,
       name = name,
       timeout_ms = EMBED_TIMEOUT_MS,
-      attempt = function(env, client, key, proxy_url, cred)
+      attempt = function(env, client, key, cred)
         local data = {}
         for first = 1, #requests, EMBED_BATCH_LIMIT do
           local batch = {}
           for i = first, math.min(first + EMBED_BATCH_LIMIT - 1, #requests) do
             batch[#batch + 1] = requests[i]
           end
-          local resp, call_err = post_json(client, url, key, { requests = batch }, proxy_url)
+          local resp, call_err = post_json(client, url, key, { requests = batch })
           local kind, value, tag = unary_outcome(env, resp, call_err, cred, function(g)
             local embeddings = g.embeddings
             if type(embeddings) ~= "table" or #embeddings ~= #batch then

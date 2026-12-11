@@ -1,7 +1,7 @@
 --- @plugin OpenRouter
 --- @author llm-router
---- @version 1.1.3
---- @plugin_api 1.6
+--- @version 1.2.0
+--- @plugin_api 1.11
 --- @allow_host openrouter.ai
 --- @description OpenRouter API: chat (unary and streaming), embeddings, speech-to-text, text-to-speech, image and video generation, model discovery and health probes
 
@@ -343,32 +343,17 @@ end
 
 -- Proxy exits and payloads -------------------------------------------------------
 
--- Exits for one attempt. An unset pool goes direct. The pool searches for a live
--- exit when none is ready; a direct pool, the wait deadline or a cancelled
--- request degrade to one direct attempt.
-local function pick_proxies(ctx, limit)
-  local pool = nil
-  local cfg = nil
-  if type(ctx) == "table" then cfg = ctx.provider_config end
-  if type(cfg) == "table" and type(cfg.proxy) == "table" then
-    pool = non_empty(cfg.proxy.pool)
-  end
-  local res = llm_router.proxies.require({ pool = pool, limit = limit or 3, fallback = "direct" })
-  if not res or #as_list(res.proxies) == 0 then
-    return { {} }
-  end
-  return res.proxies
-end
+local MAX_EXIT_ATTEMPTS = 3
 
--- One request through the selected pool, for every call that is not
--- generation. A 403 (egress block), a 5xx or a transport fault on one exit
--- moves on to the next; a direct pool yields one direct attempt.
-local function pooled_request(ctx, client, request)
+-- One request through the provider's configured proxy policy, for every call
+-- that is not generation. A 403 (egress block), a 5xx or a transport fault
+-- on one exit moves on to the next; a direct provider yields one attempt.
+local function pooled_request(client, request)
   local resp, call_err
-  for _, px in ipairs(pick_proxies(ctx, 3)) do
-    request.proxy_url = px.url
+  for _ = 1, MAX_EXIT_ATTEMPTS do
     resp, call_err = client:request(request)
     if call_err == nil and resp.status ~= 403 and resp.status < 500 then break end
+    if not client:rotate_proxy() then break end
   end
   return resp, call_err
 end
@@ -397,7 +382,7 @@ local function unary_post(ctx, spec)
   for _, cred in ipairs(llm_router.credentials.list()) do
     llm_router.log("debug", "trying credential", { cred_id = cred.id, model = spec.model, endpoint = spec.endpoint })
     local key = api_key_of(cred.data)
-    for _, px in ipairs(pick_proxies(ctx, 3)) do
+    for _ = 1, MAX_EXIT_ATTEMPTS do
       local resp, call_err = client:request({
         method = "POST",
         url = BASE_URL .. spec.path,
@@ -406,11 +391,11 @@ local function unary_post(ctx, spec)
           ["Content-Type"] = spec.content_type or "application/json",
         },
         body = spec.body,
-        proxy_url = px.url,
       })
       if call_err ~= nil then
         last_err = transport_error(call_err)
         llm_router.log("debug", "transport error", { cred_id = cred.id, endpoint = spec.endpoint, event = "http_error" })
+        if not client:rotate_proxy() then break end
       else
         local envelope = error_envelope(resp.body)
         local status = resp.status
@@ -429,6 +414,7 @@ local function unary_post(ctx, spec)
         if disposition == "final" then return nil, failure end
         last_err = failure
         if disposition == "skip" or disposition == "credential" then break end
+        if not client:rotate_proxy() then break end
       end
     end
   end
@@ -661,7 +647,7 @@ local function probe_attempt(ctx, spec, cred)
   end
   local failure = nil
   for index, body in ipairs(bodies) do
-    local resp, call_err = pooled_request(ctx, client, {
+    local resp, call_err = pooled_request(client, {
       method = "POST",
       url = BASE_URL .. spec.path,
       headers = {
@@ -713,7 +699,7 @@ local function job_request(ctx, path)
   local client = llm_router.http_client({ timeout_ms = UNARY_TIMEOUT_MS })
   local last_err = nil
   for _, cred in ipairs(creds) do
-    local resp, call_err = pooled_request(ctx, client, {
+    local resp, call_err = pooled_request(client, {
       method = "GET",
       url = BASE_URL .. path,
       headers = { ["Authorization"] = "Bearer " .. api_key_of(cred.data) },
@@ -742,7 +728,7 @@ local function stream_once(ctx, payload, request, emit)
   for _, cred in ipairs(llm_router.credentials.list()) do
     llm_router.log("debug", "trying credential", { cred_id = cred.id, model = request.model })
     local key = api_key_of(cred.data)
-    for _, px in ipairs(pick_proxies(ctx, 3)) do
+    for _ = 1, MAX_EXIT_ATTEMPTS do
       local emitted = false
       local failure = nil
       local disposition = nil
@@ -752,7 +738,6 @@ local function stream_once(ctx, payload, request, emit)
         url = BASE_URL .. "/chat/completions",
         headers = { ["Authorization"] = "Bearer " .. key, ["Content-Type"] = "application/json" },
         body = json.encode(payload),
-        proxy_url = px.url,
         on_response = function(r)
           if r.status == 200 then return nil end
           failure, disposition = classify_failure(ctx, cred, r.status, error_envelope(r.body), r.headers)
@@ -806,6 +791,7 @@ local function stream_once(ctx, payload, request, emit)
       last_err = failure
       if disposition == "final" then return nil, failure end
       if disposition == "skip" or disposition == "credential" then break end
+      if not client:rotate_proxy() then break end
     end
   end
   local exhausted = last_err or final_error("all openrouter credentials exhausted", 502)
@@ -818,8 +804,6 @@ end
 
 llm_router.register("openrouter", {
   icon = "https://openrouter.ai/favicon.ico",
-
-  proxy_schema = {},
 
   locales = {
     ["en"] = {
@@ -871,7 +855,7 @@ llm_router.register("openrouter", {
     local client = llm_router.http_client({ timeout_ms = DISCOVERY_TIMEOUT_MS })
     local last_err = nil
     for _, cred in ipairs(creds) do
-      local resp, call_err = pooled_request(ctx, client, {
+      local resp, call_err = pooled_request(client, {
         method = "GET",
         url = BASE_URL .. "/models?output_modalities=all",
         headers = { ["Authorization"] = "Bearer " .. api_key_of(cred.data) },
@@ -907,7 +891,7 @@ llm_router.register("openrouter", {
     local key = api_key_of(credential.data)
     if key == "" then return { status = "unhealthy", message = "api_key is required" } end
     local client = llm_router.http_client({ timeout_ms = PROBE_TIMEOUT_MS })
-    local resp, call_err = pooled_request(ctx, client, {
+    local resp, call_err = pooled_request(client, {
       method = "GET",
       url = BASE_URL .. "/key",
       headers = { ["Authorization"] = "Bearer " .. key },
@@ -966,7 +950,7 @@ llm_router.register("openrouter", {
       else
         tried = tried + 1
         llm_router.log("debug", "probing model", { cred_id = cred.id, model = model_ref.model, endpoint = endpoint })
-        local resp, call_err = pooled_request(ctx, client, {
+        local resp, call_err = pooled_request(client, {
           method = "GET",
           url = BASE_URL .. "/models/" .. model_name .. "/endpoints",
           headers = { ["Authorization"] = "Bearer " .. key },
@@ -996,7 +980,7 @@ llm_router.register("openrouter", {
     -- reject the probe on missing voice, not on model state.
     local voice = nil
     if endpoint == "speech" or endpoint == "audio/speech" then
-      voice = probe_voice(model_name, function(request) return pooled_request(ctx, client, request) end)
+      voice = probe_voice(model_name, function(request) return pooled_request(client, request) end)
     end
     local spec = probe_request(endpoint, model_name, voice)
     local quota_seen = false

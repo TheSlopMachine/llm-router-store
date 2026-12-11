@@ -1,7 +1,7 @@
 --- @plugin Z.ai
 --- @author TheSlopMachine
---- @version 0.1.2
---- @plugin_api 1.5
+--- @version 0.2.0
+--- @plugin_api 1.11
 --- @description (beta) Z.ai (Zhipu GLM, international platform): chat, thinking switch, tools, vision; GLM Flash models are free
 --- @allow_host api.z.ai
 
@@ -128,29 +128,17 @@ end
 -- Proxies
 -- ---------------------------------------------------------------------------
 
-local function pick_proxies(ctx, limit)
-  -- Unconfigured providers go direct: only an explicit pool selection
-  -- (dashboard proxy switch) routes through pooled exits.
-  local pool = nil
-  if ctx.provider_config and ctx.provider_config.proxy and ctx.provider_config.proxy.pool ~= "" then
-    pool = ctx.provider_config.proxy.pool
-  end
-  local res = llm_router.proxies.require({ pool = pool, limit = limit or 3, fallback = "direct" })
-  if not res or #res.proxies == 0 then
-    return { {} }
-  end
-  return res.proxies
-end
+local MAX_EXIT_ATTEMPTS = 3
 
--- One request through the selected pool, for every call that is not
--- generation. A 403, a 5xx or a transport fault on one exit moves on to the
--- next; a direct pool yields one direct attempt.
-local function pooled_request(ctx, client, request)
+-- One request through the provider's configured proxy policy, for every call
+-- that is not generation. A 403, a 5xx or a transport fault on one exit moves
+-- on to the next; a direct provider yields one attempt.
+local function pooled_request(client, request)
   local resp, err
-  for _, px in ipairs(pick_proxies(ctx, 3)) do
-    request.proxy_url = px.url
+  for _ = 1, MAX_EXIT_ATTEMPTS do
     resp, err = client:request(request)
     if err == nil and resp.status ~= 403 and resp.status < 500 then break end
+    if not client:rotate_proxy() then break end
   end
   return resp, err
 end
@@ -239,7 +227,7 @@ local function classify(ctx, cred, model_name, resp, err)
 end
 
 -- Credential x exit loop shared by both generation paths.
-local function attempt(ctx, model_name, send)
+local function attempt(client, model_name, send)
   local usable, total, min_wait = plan_credentials(model_name)
   if total == 0 then
     return nil, error_of("no Z.ai keys configured", "server_error", 503)
@@ -253,12 +241,13 @@ local function attempt(ctx, model_name, send)
     llm_router.log("debug", "trying credential", { cred_id = cred.id, model = model_name })
     local key = api_key_of(cred.data)
     local action, value = nil, nil
-    for _, px in ipairs(pick_proxies(ctx, 3)) do
-      action, value = send(cred, key, px.url)
+    for _ = 1, MAX_EXIT_ATTEMPTS do
+      action, value = send(cred, key)
       if action == "ok" then return value end
       if action == "stop" then return nil, value end
       last_err = value
       if action == "cred" then break end
+      if not client:rotate_proxy() then break end
     end
     if action == "server" then break end
   end
@@ -405,8 +394,8 @@ end
 -- Zero-cost existence probe: an empty prompt fails validation after the model
 -- lookup. Unknown model -> 1211, known -> 1213 (prompt not received).
 -- Returns true / false / nil (inconclusive).
-local function model_exists(ctx, client, key, model_name)
-  local resp, err = pooled_request(ctx, client, {
+local function model_exists(client, key, model_name)
+  local resp, err = pooled_request(client, {
     method = "POST",
     url = BASE_URL .. "/chat/completions",
     headers = bearer(key, "application/json"),
@@ -427,8 +416,6 @@ end
 
 llm_router.register("zai", {
   icon = "https://z-cdn.chatglm.cn/z-ai/static/logo.svg",
-
-  proxy_schema = {},
 
   locales = {
     ["en"] = {
@@ -478,7 +465,7 @@ llm_router.register("zai", {
     local ids, good_key, failures, last_status = nil, nil, {}, 502
     for _, cred in ipairs(creds) do
       local key = api_key_of(cred.data)
-      local resp, err = pooled_request(ctx, client, { method = "GET", url = BASE_URL .. "/models", headers = bearer(key) })
+      local resp, err = pooled_request(client, { method = "GET", url = BASE_URL .. "/models", headers = bearer(key) })
       local reason = nil
       if err then
         reason = "request failed: " .. ((type(err) == "table" and err.message) or tostring(err))
@@ -512,7 +499,7 @@ llm_router.register("zai", {
     local seen = {}
     for _, id in ipairs(ids) do seen[id] = true end
     for _, id in ipairs(FREE_MODELS) do
-      if not seen[id] and model_exists(ctx, client, good_key, id) == true then
+      if not seen[id] and model_exists(client, good_key, id) == true then
         ids[#ids + 1] = id
         seen[id] = true
       end
@@ -560,7 +547,7 @@ llm_router.register("zai", {
         seen_unknown = seen_unknown or "api_key is required"
       else
         tried = tried + 1
-        local exists = model_exists(ctx, client, key, model_name)
+        local exists = model_exists(client, key, model_name)
         if exists == true then
           return { status = "healthy", response = "ok" }
         elseif exists == false then
@@ -581,13 +568,12 @@ llm_router.register("zai", {
     if perr then return nil, perr end
     local body = json.encode(payload)
     local client = llm_router.http_client({ timeout_ms = 300000 })
-    local resp, err = attempt(ctx, request.model_name, function(cred, key, proxy_url)
+    local resp, err = attempt(client, request.model_name, function(cred, key)
       local r, e = client:request({
         method = "POST",
         url = BASE_URL .. "/chat/completions",
         headers = bearer(key, "application/json"),
         body = body,
-        proxy_url = proxy_url,
       })
       return classify(ctx, cred, request.model_name, r, e)
     end)
@@ -617,14 +603,13 @@ llm_router.register("zai", {
     local full_model = request.model
     local hide_reasoning = reasoning_excluded(request)
     local emitted = false
-    local _, err = attempt(ctx, request.model_name, function(cred, key, proxy_url)
+    local _, err = attempt(client, request.model_name, function(cred, key)
       local action, value = nil, nil
       local _, stream_err = client:stream({
         method = "POST",
         url = BASE_URL .. "/chat/completions",
         headers = bearer(key, "application/json"),
         body = body,
-        proxy_url = proxy_url,
         on_response = function(r)
           if r.status == 200 then return nil end
           action, value = classify(ctx, cred, request.model_name, r, nil)
