@@ -1,6 +1,6 @@
 --- @plugin OpenCode
 --- @author TheSlopMachine
---- @version 0.3.2
+--- @version 0.3.3
 --- @plugin_api 1.12
 --- @description The free OpenCode models through the official OpenCode in a container. No key required.
 --- @license MIT
@@ -8,7 +8,7 @@
 --- @allow_host models.opencode.ai
 --- @allow_host models.dev
 --- @require_api docker
---- @docker.image ghcr.io/theslopmachine/asterisk-opencode:v0.3.4
+--- @docker.image ghcr.io/theslopmachine/asterisk-opencode:v0.3.1@sha256:9c41d01b8c8ef0e2fee831a0dd542d0c6f401f5006ce0e99f0eef0b233bec33f
 --- @docker.memory_limit_mb 3072
 --- @docker.cpu_limit 2
 --- @docker.pids_limit 1024
@@ -23,7 +23,7 @@
 -- of one exit at once: when it hits, the plugin parks that exit and the next
 -- request goes out through another one.
 
-local IMAGE = "ghcr.io/theslopmachine/asterisk-opencode:v0.3.4"
+local IMAGE = "ghcr.io/theslopmachine/asterisk-opencode:v0.3.1@sha256:9c41d01b8c8ef0e2fee831a0dd542d0c6f401f5006ce0e99f0eef0b233bec33f"
 local BRIDGE_ENVIRONMENT = {}
 local STREAM_TIMEOUT_MS = 900000
 local DEFAULT_WAIT_SECONDS = 60
