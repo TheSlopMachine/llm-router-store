@@ -1,8 +1,8 @@
 --- @plugin Qwen Web
 --- @author TheSlopMachine
---- @version 1.2.3
+--- @version 1.3.0
 --- @plugin_api 2.1.0
---- @description Qwen web chat (chat.qwen.ai) with your account through a headless browser in Docker: streaming, thinking, web search
+--- @description Qwen web chat (chat.qwen.ai) with your account through a headless browser in Docker: streaming, thinking, tools, web search
 --- @license MIT
 --- @allow_host chat.qwen.ai
 --- @allow_host auth.qwen.ai
@@ -88,6 +88,13 @@ local MAX_PARK_SECONDS = 90 * 24 * 3600
 -- Raised from on_line to close a stream that has delivered its answer: the
 -- server may keep the connection open after the final frame.
 local STREAM_STOP = "qwen-web: stream complete"
+local MAX_STEERING_RETRIES = 1
+local MAX_STEERING_EXCERPT_BYTES = 4000
+-- Empty Lua tables encode as JSON objects; JSON Schema array keywords must stay arrays.
+local SCHEMA_ARRAY_KEYS = {
+  required = true, enum = true, anyOf = true, oneOf = true,
+  allOf = true, prefixItems = true, examples = true, type = true,
+}
 
 -- ── Helpers ──
 
@@ -468,6 +475,635 @@ local function disable_memory(account, token)
   llm_router.storage.set(MEMORY_SCOPE, key, true, { ttl = MEMORY_CHECK_SECONDS })
 end
 
+-- ── Tools ──
+
+local function is_empty_table(value)
+  return type(value) == "table" and next(value) == nil
+end
+
+local function normalize_schema(schema)
+  if type(schema) ~= "table" then return schema end
+  local result = {}
+  for key, value in pairs(schema) do
+    if SCHEMA_ARRAY_KEYS[key] and is_empty_table(value) then
+      result[key] = json.array({})
+    elseif type(value) == "table" then
+      result[key] = normalize_schema(value)
+    else
+      result[key] = value
+    end
+  end
+  return result
+end
+
+local function object_schema(parameters)
+  local schema = normalize_schema(parameters or {})
+  if schema.type == nil then schema.type = "object" end
+  if schema.type == "object" and schema.properties == nil then schema.properties = {} end
+  return schema
+end
+
+local function invalid_request(message)
+  return { message = message, code = "invalid_request_error", status = 400 }
+end
+
+local function normalize_tools(raw_tools)
+  if raw_tools == nil then return {}, {}, nil end
+  if type(raw_tools) ~= "table" then
+    return nil, nil, invalid_request("tools must be an array")
+  end
+  local tools, tool_map = {}, {}
+  for index, tool in ipairs(raw_tools) do
+    if type(tool) ~= "table" then
+      return nil, nil, invalid_request("tool at index " .. tostring(index - 1) .. " must be an object")
+    end
+    if tool.type ~= nil and tool.type ~= "" and tool.type ~= "function" then
+      return nil, nil, invalid_request("unsupported tool type: " .. tostring(tool.type))
+    end
+    local specification = type(tool["function"]) == "table" and tool["function"] or tool
+    if type(specification.name) ~= "string" or specification.name == "" then
+      return nil, nil, invalid_request("tool at index " .. tostring(index - 1) .. " is missing a name")
+    end
+    local entry = {
+      name = specification.name,
+      description = type(specification.description) == "string" and specification.description or nil,
+      parameters = object_schema(specification.parameters or specification.input_schema),
+    }
+    table.insert(tools, entry)
+    tool_map[entry.name] = entry
+  end
+  return tools, tool_map, nil
+end
+
+local function normalize_tool_choice(raw_choice, tools, tool_map)
+  if raw_choice == nil or raw_choice == "auto" then return { mode = "auto" }, nil end
+  if raw_choice == "none" then return { mode = "none" }, nil end
+  if raw_choice == "required" then
+    if #tools == 0 then return nil, invalid_request("tool_choice 'required' requires at least one tool") end
+    return { mode = "required" }, nil
+  end
+  if type(raw_choice) == "table" then
+    local choice_type = raw_choice.type
+    if choice_type == "auto" then return { mode = "auto" }, nil end
+    if choice_type == "none" then return { mode = "none" }, nil end
+    if choice_type == "required" or choice_type == "any" then
+      if #tools == 0 then return nil, invalid_request("tool_choice '" .. tostring(choice_type) .. "' requires at least one tool") end
+      return { mode = "required" }, nil
+    end
+    if choice_type == "function" then
+      local name = (type(raw_choice["function"]) == "table" and raw_choice["function"].name) or raw_choice.name
+      if type(name) ~= "string" or name == "" then
+        return nil, invalid_request("tool_choice type 'function' requires a tool name")
+      end
+      if tool_map[name] == nil then
+        return nil, invalid_request("tool_choice references unknown tool: " .. name)
+      end
+      return { mode = "function", forced_name = name }, nil
+    end
+  end
+  return nil, invalid_request("unsupported tool_choice value")
+end
+
+local function prepare_tool_context(request)
+  local tools, tool_map, tools_error = normalize_tools(request.tools)
+  if tools_error ~= nil then return nil, tools_error end
+  local choice, choice_error = normalize_tool_choice(request.tool_choice, tools, tool_map)
+  if choice_error ~= nil then return nil, choice_error end
+  if #tools == 0 then return nil, nil end
+  return {
+    tools = tools,
+    tool_map = tool_map,
+    mode = choice.mode,
+    forced_name = choice.forced_name,
+    allow_parallel = request.parallel_tool_calls ~= false,
+  }, nil
+end
+
+local function tool_instructions_block(tool_context)
+  local lines = {
+    "Tool Calling Instructions:",
+    "You have access to the following tools (JSON Schema definitions):",
+    json.encode(json.array(tool_context.tools)),
+    "",
+    "Structured Output Contract:",
+    "Respond ONLY with a single valid JSON object (no markdown fences, no commentary outside the JSON object) matching one of these forms:",
+    '- To call one or more tools: {"tool_calls":[{"name":"<tool_name>","arguments":{<JSON object matching parameters>}}]}',
+    '  (Include "content":"<brief message>" before "tool_calls" only when user-facing text accompanies the call; otherwise omit "content" or set it to null.)',
+  }
+  if tool_context.mode == "auto" then
+    table.insert(lines, '- To reply directly without calling any tool: {"content":"<your full response>"}')
+  end
+  table.insert(lines, "")
+  table.insert(lines, "Rules:")
+  table.insert(lines, "1. Output raw valid JSON only. Escape all newlines, quotes, and backslashes inside strings.")
+  table.insert(lines, '2. Each "name" must match a declared tool name exactly.')
+  table.insert(lines, '3. Each "arguments" value must be a JSON object satisfying the tool parameters schema (use {} if none).')
+  if tool_context.mode == "function" then
+    table.insert(lines, '4. You MUST call the tool "' .. tool_context.forced_name .. '" (and only that tool). "tool_calls" must be non-empty.')
+  elseif tool_context.mode == "required" then
+    table.insert(lines, '4. You MUST call at least one tool. "tool_calls" must be non-empty.')
+  else
+    table.insert(lines, '4. Decide whether to call tool(s) or answer directly with "content".')
+  end
+  if not tool_context.allow_parallel then
+    table.insert(lines, '5. Parallel tool calls are disabled: include AT MOST ONE entry in "tool_calls".')
+  else
+    table.insert(lines, '5. You may include multiple calls in "tool_calls" when helpful.')
+  end
+  return table.concat(lines, "\n")
+end
+
+local function build_steering_request(base_request, raw_answer, failure_reason, tool_context, content_already_streamed, disable_thinking)
+  local relevant_tools = tool_context.tools
+  if tool_context.mode == "function" and tool_context.tool_map[tool_context.forced_name] ~= nil then
+    relevant_tools = { tool_context.tool_map[tool_context.forced_name] }
+  end
+  local instructions = {
+    "Your previous response did not satisfy the required structured tool-call format (" .. failure_reason .. ").",
+  }
+  if content_already_streamed then
+    table.insert(instructions, "Your text reply was already sent to the user; output ONLY the tool calls now.")
+  end
+  if tool_context.mode == "function" then
+    table.insert(instructions, 'You MUST call the tool "' .. tool_context.forced_name .. '".')
+  elseif tool_context.mode == "required" then
+    table.insert(instructions, "You MUST call at least one declared tool.")
+  end
+  if not tool_context.allow_parallel then
+    table.insert(instructions, "Include at most one tool call.")
+  end
+  table.insert(instructions, "Tool definition(s):")
+  table.insert(instructions, json.encode(json.array(relevant_tools)))
+  table.insert(instructions, "Reply ONLY with a ```tools fenced block containing a valid JSON object matching:")
+  table.insert(instructions, '```tools\n{"tool_calls":[{"name":"<tool_name>","arguments":{...}}]}\n```')
+
+  local messages = {}
+  for _, message in ipairs(base_request.messages or {}) do
+    table.insert(messages, message)
+  end
+  table.insert(messages, { role = "assistant", content = excerpt(raw_answer, MAX_STEERING_EXCERPT_BYTES) })
+  table.insert(messages, { role = "user", content = table.concat(instructions, "\n") })
+
+  local copy = {}
+  for key, value in pairs(base_request) do copy[key] = value end
+  copy.messages = messages
+  if disable_thinking then copy.reasoning_effort = "none" end
+  return copy
+end
+
+local function codepoint_to_utf8(codepoint)
+  if codepoint <= 0x7F then
+    return string.char(codepoint)
+  elseif codepoint <= 0x7FF then
+    return string.char(
+      0xC0 + math.floor(codepoint / 0x40),
+      0x80 + (codepoint % 0x40)
+    )
+  elseif codepoint <= 0xFFFF then
+    return string.char(
+      0xE0 + math.floor(codepoint / 0x1000),
+      0x80 + (math.floor(codepoint / 0x40) % 0x40),
+      0x80 + (codepoint % 0x40)
+    )
+  elseif codepoint <= 0x10FFFF then
+    return string.char(
+      0xF0 + math.floor(codepoint / 0x40000),
+      0x80 + (math.floor(codepoint / 0x1000) % 0x40),
+      0x80 + (math.floor(codepoint / 0x40) % 0x40),
+      0x80 + (codepoint % 0x40)
+    )
+  end
+  return ""
+end
+
+local function is_envelope_table(decoded, tool_map)
+  if type(decoded) ~= "table" then return false end
+  if decoded.tool_calls ~= nil or decoded.tool_call ~= nil or decoded.content ~= nil then return true end
+  if type(decoded.name) == "string" and tool_map[decoded.name] ~= nil then return true end
+  return false
+end
+
+local function strip_outer_fence(text)
+  local inner = string.match(text, "^```[A-Za-z0-9_%-]*[ \t]*\r?\n(.*)\r?\n[ \t]*```$")
+  if inner ~= nil then return inner end
+  return string.match(text, "^```[A-Za-z0-9_%-]*[ \t]*\r?\n(.*)```$")
+end
+
+local function find_fenced_tool_blocks(text, tool_map)
+  local search_start = 1
+  while search_start <= #text do
+    local fence_start, body_start, tag = string.find(text, "```([A-Za-z0-9_%-]*)[ \t]*\r?\n", search_start)
+    if fence_start == nil then break end
+    local at_line_start = fence_start == 1 or string.sub(text, fence_start - 1, fence_start - 1) == "\n"
+    local normalized_tag = string.lower(tag or "")
+    if at_line_start and (normalized_tag == "" or normalized_tag == "json" or normalized_tag == "tools") then
+      -- Try matching closing fences from the end backwards so triple backticks
+      -- inside JSON string arguments do not prematurely cut the block.
+      local close_candidates = {}
+      local scan = body_start + 1
+      while scan <= #text do
+        local close_start, close_end = string.find(text, "\r?\n[ \t]*```", scan)
+        if close_start == nil then break end
+        table.insert(close_candidates, close_start)
+        scan = close_end + 1
+      end
+      for index = #close_candidates, 1, -1 do
+        local candidate = string.sub(text, body_start + 1, close_candidates[index] - 1)
+        local decoded = decode_json(trim(candidate))
+        if type(decoded) == "table" and (
+          type(decoded.tool_calls) == "table"
+          or type(decoded.tool_call) == "table"
+          or (type(decoded.name) == "string" and tool_map[decoded.name] ~= nil)
+        ) then
+          return decoded
+        end
+      end
+    end
+    search_start = body_start + 1
+  end
+  return nil
+end
+
+local function extract_envelope(raw_text, tool_map)
+  local trimmed = trim(raw_text)
+  if trimmed == "" then return nil end
+  local decoded = decode_json(trimmed)
+  if is_envelope_table(decoded, tool_map) then return decoded end
+  local unfenced = strip_outer_fence(trimmed)
+  if unfenced ~= nil then
+    decoded = decode_json(trim(unfenced))
+    if is_envelope_table(decoded, tool_map) then return decoded end
+  end
+  return find_fenced_tool_blocks(trimmed, tool_map)
+end
+
+local function looks_like_broken_tool_call(raw_text)
+  local trimmed = trim(raw_text)
+  local first = string.sub(trimmed, 1, 1)
+  if first ~= "{" and first ~= "`" then return false end
+  return contains(trimmed, '"tool_calls"') or contains(trimmed, '"tool_call"')
+end
+
+local function normalize_arguments_json(raw_arguments)
+  if raw_arguments == nil then return "{}", nil end
+  if type(raw_arguments) == "table" then
+    if #raw_arguments > 0 then return nil, "arguments must be a JSON object" end
+    return json.encode(raw_arguments), nil
+  end
+  if type(raw_arguments) == "string" then
+    local trimmed = trim(raw_arguments)
+    if trimmed == "" then return "{}", nil end
+    if string.sub(trimmed, 1, 1) ~= "{" then
+      return nil, "arguments must be a valid JSON object"
+    end
+    local decoded = decode_json(trimmed)
+    if type(decoded) == "table" and #decoded == 0 then
+      return json.encode(decoded), nil
+    end
+    return nil, "arguments must be a valid JSON object"
+  end
+  return nil, "arguments must be a JSON object"
+end
+
+local function parse_tool_response(raw_text, tool_context)
+  local envelope = extract_envelope(raw_text, tool_context.tool_map)
+  if envelope == nil then
+    if tool_context.mode == "required" or tool_context.mode == "function" then
+      return nil, "response is not valid tool-call JSON"
+    end
+    if looks_like_broken_tool_call(raw_text) then
+      return nil, "malformed tool_calls JSON"
+    end
+    return { content = raw_text, tool_calls = {} }, nil
+  end
+
+  local content = ""
+  if envelope.content ~= nil then
+    if type(envelope.content) == "string" then
+      content = envelope.content
+    elseif type(envelope.content) == "table" then
+      content = json.encode(envelope.content)
+    else
+      content = tostring(envelope.content)
+    end
+  end
+
+  local raw_calls = {}
+  if envelope.tool_calls ~= nil then
+    if type(envelope.tool_calls) ~= "table" then
+      return nil, "tool_calls must be an array"
+    end
+    if type(envelope.tool_calls.name) == "string" then
+      raw_calls = { envelope.tool_calls }
+    else
+      raw_calls = envelope.tool_calls
+    end
+  elseif type(envelope.tool_call) == "table" then
+    raw_calls = { envelope.tool_call }
+  elseif type(envelope.name) == "string" and tool_context.tool_map[envelope.name] ~= nil then
+    raw_calls = { envelope }
+  end
+
+  local calls = {}
+  for _, entry in ipairs(raw_calls) do
+    if type(entry) ~= "table" then
+      return nil, "each tool call must be an object"
+    end
+    local function_part = type(entry["function"]) == "table" and entry["function"] or entry
+    local name = type(function_part.name) == "string" and function_part.name or entry.name
+    if type(name) ~= "string" or name == "" then
+      return nil, "tool call is missing a function name"
+    end
+    if tool_context.mode == "function" and name ~= tool_context.forced_name then
+      return nil, "expected tool " .. tool_context.forced_name .. ", got " .. name
+    end
+    local raw_arguments = function_part.arguments
+    if raw_arguments == nil then raw_arguments = entry.arguments end
+    local arguments_json, arguments_error = normalize_arguments_json(raw_arguments)
+    if arguments_error ~= nil then
+      return nil, "invalid arguments for tool " .. name .. ": " .. arguments_error
+    end
+    table.insert(calls, {
+      id = "call_" .. llm_router.random_hex(12),
+      type = "function",
+      ["function"] = { name = name, arguments = arguments_json },
+    })
+  end
+
+  if not tool_context.allow_parallel and #calls > 1 then
+    llm_router.log("debug", "parallel tool calls trimmed", { operation = "parse_tool_response", count = #calls })
+    calls = { calls[1] }
+  end
+
+  if (tool_context.mode == "required" or tool_context.mode == "function") and #calls == 0 then
+    if tool_context.mode == "function" then
+      return nil, "required tool " .. tool_context.forced_name .. " was not called"
+    end
+    return nil, "at least one tool call is required"
+  end
+
+  return { content = content, tool_calls = calls }, nil
+end
+
+local SIMPLE_ESCAPES = {
+  ['"'] = '"', ["\\"] = "\\", ["/"] = "/",
+  b = "\b", f = "\f", n = "\n", r = "\r", t = "\t",
+}
+
+-- Streams plain prose or the JSON "content" string field incrementally under
+-- tool_choice=auto, while buffering "tool_calls" until complete JSON arrives.
+local function new_answer_streamer(emit_content)
+  local state = "detect"
+  local raw_parts = {}
+  local detect_buffer = ""
+  local parse_buffer = ""
+  local current_key = nil
+  local content_streamed = false
+  local content_closed = false
+  local after_content = ""
+
+  local function emit_piece(text)
+    if text ~= "" then
+      content_streamed = true
+      emit_content(text)
+    end
+  end
+
+  local function flush_passthrough()
+    emit_piece(detect_buffer)
+    detect_buffer = ""
+    state = "passthrough"
+  end
+
+  local function step_json()
+    while true do
+      if state == "seek_key" then
+        local next_position = string.find(parse_buffer, "[^%s,]")
+        if next_position == nil then
+          parse_buffer = ""
+          break
+        end
+        parse_buffer = string.sub(parse_buffer, next_position)
+        if string.sub(parse_buffer, 1, 1) ~= '"' then
+          state = "buffer"
+          break
+        end
+        local position, escaped, key_end = 2, false, nil
+        while position <= #parse_buffer do
+          local character = string.sub(parse_buffer, position, position)
+          if escaped then
+            escaped = false
+          elseif character == "\\" then
+            escaped = true
+          elseif character == '"' then
+            key_end = position
+            break
+          end
+          position = position + 1
+        end
+        if key_end == nil then break end
+        current_key = string.sub(parse_buffer, 2, key_end - 1)
+        parse_buffer = string.sub(parse_buffer, key_end + 1)
+        state = "seek_colon"
+      elseif state == "seek_colon" then
+        local next_position = string.find(parse_buffer, "%S")
+        if next_position == nil then
+          parse_buffer = ""
+          break
+        end
+        parse_buffer = string.sub(parse_buffer, next_position)
+        if string.sub(parse_buffer, 1, 1) == ":" then
+          parse_buffer = string.sub(parse_buffer, 2)
+          state = "seek_value"
+        else
+          state = "buffer"
+          break
+        end
+      elseif state == "seek_value" then
+        local next_position = string.find(parse_buffer, "%S")
+        if next_position == nil then
+          parse_buffer = ""
+          break
+        end
+        parse_buffer = string.sub(parse_buffer, next_position)
+        if current_key == "content" then
+          local first = string.sub(parse_buffer, 1, 1)
+          if first == '"' then
+            parse_buffer = string.sub(parse_buffer, 2)
+            state = "in_content_string"
+          elseif first == "n" then
+            if #parse_buffer < 4 then
+              if string.sub("null", 1, #parse_buffer) == parse_buffer then break end
+              state = "buffer"
+              break
+            end
+            if string.sub(parse_buffer, 1, 4) == "null" then
+              parse_buffer = string.sub(parse_buffer, 5)
+              state = "seek_key"
+            else
+              state = "buffer"
+              break
+            end
+          else
+            state = "buffer"
+            break
+          end
+        else
+          state = "buffer"
+          break
+        end
+      elseif state == "in_content_string" then
+        local pieces = {}
+        local position = 1
+        local length = #parse_buffer
+        local waiting = false
+        while position <= length do
+          local special = string.find(parse_buffer, '[\\"]', position)
+          if special == nil then
+            table.insert(pieces, string.sub(parse_buffer, position))
+            position = length + 1
+            break
+          end
+          if special > position then
+            table.insert(pieces, string.sub(parse_buffer, position, special - 1))
+          end
+          local character = string.sub(parse_buffer, special, special)
+          if character == '"' then
+            emit_piece(table.concat(pieces))
+            content_closed = true
+            after_content = string.sub(parse_buffer, special + 1)
+            parse_buffer = ""
+            state = "buffer"
+            return
+          end
+          -- Backslash escape sequence; wait if incomplete across delta boundaries.
+          if special == length then
+            parse_buffer = string.sub(parse_buffer, special)
+            waiting = true
+            break
+          end
+          local escape = string.sub(parse_buffer, special + 1, special + 1)
+          if escape == "u" then
+            if special + 5 > length then
+              parse_buffer = string.sub(parse_buffer, special)
+              waiting = true
+              break
+            end
+            local hex4 = string.sub(parse_buffer, special + 2, special + 5)
+            local codepoint = tonumber(hex4, 16)
+            if codepoint == nil then
+              table.insert(pieces, "\\u")
+              position = special + 2
+            elseif codepoint >= 0xD800 and codepoint <= 0xDBFF then
+              local rest = string.sub(parse_buffer, special + 6)
+              if #rest < 6 and (rest == "" or rest == "\\" or string.sub(rest, 1, 2) == "\\u") then
+                parse_buffer = string.sub(parse_buffer, special)
+                waiting = true
+                break
+              end
+              local low_hex = string.match(string.sub(rest, 1, 6), "^\\u(%x%x%x%x)$")
+              local low_codepoint = low_hex and tonumber(low_hex, 16) or nil
+              if low_codepoint ~= nil and low_codepoint >= 0xDC00 and low_codepoint <= 0xDFFF then
+                local combined = 0x10000 + (codepoint - 0xD800) * 0x400 + (low_codepoint - 0xDC00)
+                table.insert(pieces, codepoint_to_utf8(combined))
+                position = special + 12
+              else
+                table.insert(pieces, codepoint_to_utf8(codepoint))
+                position = special + 6
+              end
+            else
+              table.insert(pieces, codepoint_to_utf8(codepoint))
+              position = special + 6
+            end
+          else
+            table.insert(pieces, SIMPLE_ESCAPES[escape] or escape)
+            position = special + 2
+          end
+        end
+        emit_piece(table.concat(pieces))
+        if not waiting then parse_buffer = "" end
+        break
+      else
+        break
+      end
+    end
+  end
+
+  return {
+    push = function(text)
+      table.insert(raw_parts, text)
+      if state == "passthrough" then
+        emit_piece(text)
+        return
+      end
+      if state == "buffer" then
+        if content_closed then after_content = after_content .. text end
+        return
+      end
+      if state == "detect" then
+        detect_buffer = detect_buffer .. text
+        local start = string.find(detect_buffer, "%S")
+        if start == nil then return end
+        local first_character = string.sub(detect_buffer, start, start)
+        if first_character == "{" then
+          parse_buffer = string.sub(detect_buffer, start + 1)
+          detect_buffer = ""
+          state = "seek_key"
+        elseif first_character == "`" then
+          local tail = string.sub(detect_buffer, start)
+          if #tail < 3 then
+            if string.match(tail, "^`+$") then return end
+            flush_passthrough()
+            return
+          end
+          if string.sub(tail, 1, 3) ~= "```" then
+            flush_passthrough()
+            return
+          end
+          local newline_position = string.find(tail, "\n", 4, true)
+          if newline_position == nil then
+            if #tail > 32 then flush_passthrough() end
+            return
+          end
+          local tag = string.lower(trim(string.sub(tail, 4, newline_position - 1)))
+          if tag ~= "" and tag ~= "json" and tag ~= "tools" then
+            flush_passthrough()
+            return
+          end
+          local after_fence = string.find(tail, "%S", newline_position + 1)
+          if after_fence == nil then return end
+          if string.sub(tail, after_fence, after_fence) == "{" then
+            parse_buffer = string.sub(tail, after_fence + 1)
+            detect_buffer = ""
+            state = "seek_key"
+          else
+            flush_passthrough()
+            return
+          end
+        else
+          flush_passthrough()
+          return
+        end
+      else
+        parse_buffer = parse_buffer .. text
+      end
+      step_json()
+    end,
+    finish = function()
+      if state == "in_content_string" and parse_buffer ~= "" and not content_closed then
+        emit_piece(parse_buffer)
+        parse_buffer = ""
+      end
+    end,
+    raw = function() return table.concat(raw_parts) end,
+    mode = function() return state end,
+    streamed = function() return content_streamed end,
+    has_trailing_tool_calls = function()
+      return contains(after_content, '"tool_calls"') or contains(after_content, '"tool_call"')
+    end,
+  }
+end
+
 -- ── Chat ──
 
 local function text_of(content)
@@ -482,18 +1118,76 @@ end
 
 local ROLE_LABELS = { system = "System", developer = "System", user = "User", assistant = "Assistant", tool = "Tool result" }
 
--- Qwen takes one user turn per request. A single user message goes as is;
--- a conversation becomes a labelled transcript.
-local function prompt_of(messages)
-  if #messages == 1 and messages[1].role == "user" then return text_of(messages[1].content) end
-  local blocks = {}
-  for _, message in ipairs(messages) do
-    local text = text_of(message.content)
-    for _, tool_call in ipairs(message.tool_calls or {}) do
+local function format_assistant_turn(message, structured_tools)
+  local text = text_of(message.content)
+  local tool_calls = message.tool_calls or {}
+  if structured_tools and #tool_calls > 0 then
+    local serialized = {}
+    for _, tool_call in ipairs(tool_calls) do
       local called = tool_call["function"] or {}
-      text = text .. "\nTool call: " .. tostring(called.name) .. "(" .. tostring(called.arguments) .. ")"
+      local arguments_value = decode_json(called.arguments)
+      if arguments_value == nil then arguments_value = called.arguments or {} end
+      table.insert(serialized, {
+        id = tool_call.id,
+        name = called.name,
+        arguments = arguments_value,
+      })
     end
-    table.insert(blocks, (ROLE_LABELS[message.role] or "User") .. ":\n" .. trim(text))
+    return json.encode({
+      content = text ~= "" and text or json.null,
+      tool_calls = serialized,
+    })
+  end
+  for _, tool_call in ipairs(tool_calls) do
+    local called = tool_call["function"] or {}
+    local identifier = type(tool_call.id) == "string" and tool_call.id ~= "" and (" [" .. tool_call.id .. "]") or ""
+    text = text .. "\nTool call" .. identifier .. ": " .. tostring(called.name) .. "(" .. tostring(called.arguments) .. ")"
+  end
+  return trim(text)
+end
+
+local function tool_result_label(message)
+  local details = {}
+  if type(message.tool_call_id) == "string" and message.tool_call_id ~= "" then
+    table.insert(details, "tool_call_id: " .. message.tool_call_id)
+  end
+  if type(message.name) == "string" and message.name ~= "" then
+    table.insert(details, "name: " .. message.name)
+  end
+  if #details == 0 then return "Tool result" end
+  return "Tool result (" .. table.concat(details, ", ") .. ")"
+end
+
+-- Qwen takes one user turn per request. A single user message goes as is
+-- unless tools are attached; a conversation becomes a labelled transcript.
+local function prompt_of(messages, tool_context)
+  if tool_context == nil and #messages == 1 and messages[1].role == "user" then
+    return text_of(messages[1].content)
+  end
+  local structured_tools = tool_context ~= nil and tool_context.mode ~= "none"
+  local blocks = {}
+  if structured_tools then
+    table.insert(blocks, tool_instructions_block(tool_context))
+  end
+  for _, message in ipairs(messages) do
+    if message.role == "assistant" then
+      table.insert(blocks, "Assistant:\n" .. format_assistant_turn(message, structured_tools))
+    elseif message.role == "tool" then
+      local content = trim(text_of(message.content))
+      if content == "" then content = "(empty)" end
+      table.insert(blocks, tool_result_label(message) .. ":\n" .. content)
+    else
+      table.insert(blocks, (ROLE_LABELS[message.role] or "User") .. ":\n" .. trim(text_of(message.content)))
+    end
+  end
+  if tool_context ~= nil and tool_context.mode == "none" then
+    table.insert(blocks, "System:\nTools are disabled for this turn (tool_choice is none). Answer directly in plain text without calling tools or emitting tool-call JSON.")
+  elseif structured_tools then
+    if tool_context.mode == "function" then
+      table.insert(blocks, 'Respond now by calling "' .. tool_context.forced_name .. '" using only the required JSON object format.')
+    else
+      table.insert(blocks, "Respond now using only the required JSON object format.")
+    end
   end
   return table.concat(blocks, "\n\n")
 end
@@ -527,7 +1221,7 @@ local function feature_config(effort, search)
   return config
 end
 
-local function completion_body(chat_id, model, search, request)
+local function completion_body(chat_id, model, search, request, tool_context)
   local now = os.time()
   return json.encode({
     stream = true, version = "2.1", incremental_output = true,
@@ -535,7 +1229,7 @@ local function completion_body(chat_id, model, search, request)
     parentId = "", parent_id = json.null, timestamp = now,
     messages = { {
       id = json.null, fid = uuid4(), parentId = json.null, parent_id = json.null, childrenIds = { uuid4() },
-      role = "user", content = prompt_of(request.messages), user_action = "chat", files = json.array({}),
+      role = "user", content = prompt_of(request.messages, tool_context), user_action = "chat", files = json.array({}),
       timestamp = now, models = { model }, model = "", chat_type = "t2t", sub_chat_type = "t2t",
       feature_config = feature_config(request.reasoning_effort, search),
       extra = { meta = { subChatType = "t2t" } },
@@ -634,7 +1328,7 @@ end
 
 -- Runs one completion. sink(kind, text) receives "reasoning" and "content"
 -- in order. Returns the upstream usage or a problem.
-local function run_completion(account, token, model, search, request, sink)
+local function run_completion(account, token, model, search, request, tool_context, sink)
   local started_at = os.time()
   local chat_id, chat_issue = create_chat(account, token, model)
   if chat_issue ~= nil then
@@ -645,7 +1339,7 @@ local function run_completion(account, token, model, search, request, sink)
   local state = { titles = {}, thoughts = {}, plain = {} }
   local head_issue = nil
   local body = egress_body(account, token, "POST", "/api/v2/chat/completions?chat_id=" .. chat_id,
-    completion_body(chat_id, model, search, request))
+    completion_body(chat_id, model, search, request, tool_context))
   local container_client = docker.open_http(KEY, PORT, { timeout_ms = STREAM_TIMEOUT_MS })
   local _, fault = with_container(function()
     return container_client:stream({
@@ -686,11 +1380,11 @@ end
 -- fails before any output. A rejected token is renewed for the second try;
 -- a challenged page is replaced by the container. A second failure of the
 -- same kind blames the account.
-local function attempt(account, model, search, request, output)
+local function attempt(account, model, search, request, tool_context, output)
   local token, issue = access_token(account, false)
   if token == nil then return nil, issue end
   disable_memory(account, token)
-  local usage, completion_issue = run_completion(account, token, model, search, request, output.sink)
+  local usage, completion_issue = run_completion(account, token, model, search, request, tool_context, output.sink)
   if completion_issue == nil or output.delivered()
     or (completion_issue.kind ~= "auth" and completion_issue.kind ~= "challenge") then
     return usage, completion_issue
@@ -701,7 +1395,7 @@ local function attempt(account, model, search, request, output)
   end
   local first_kind = completion_issue.kind
   output.reset()
-  usage, completion_issue = run_completion(account, token, model, search, request, output.sink)
+  usage, completion_issue = run_completion(account, token, model, search, request, tool_context, output.sink)
   if completion_issue ~= nil and completion_issue.kind == first_kind then
     completion_issue.kind = first_kind == "auth" and "invalid_credentials" or "risk"
   end
@@ -725,10 +1419,7 @@ end
 
 -- Tries usable accounts in turn until one answers. output = {sink,
 -- delivered, reset}: after the first delivered byte a failure is final.
-local function serve(ctx, request, output)
-  if type(request.tools) == "table" and #request.tools > 0 then
-    return nil, { message = "Qwen Web does not take tools", code = "invalid_request_error", status = 400 }
-  end
+local function serve(ctx, request, output, tool_context)
   local model, search = upstream_model(request.model_name)
   local tried = 0
   local limited = 0
@@ -741,7 +1432,7 @@ local function serve(ctx, request, output)
     elseif account ~= nil then
       tried = tried + 1
       output.reset()
-      local usage, issue = attempt(account, model, search, request, output)
+      local usage, issue = attempt(account, model, search, request, tool_context, output)
       if issue == nil then
         llm_router.storage.delete(RISK_STREAK_SCOPE, credential_entry.id)
         return usage, nil
@@ -788,26 +1479,92 @@ local function usage_of(raw)
   }
 end
 
-local function complete(ctx, request)
-  local content, reasoning = {}, {}
-  local raw_usage, fault = serve(ctx, request, {
-    sink = function(kind, text)
-      if kind == "reasoning" then table.insert(reasoning, text) else table.insert(content, text) end
-    end,
-    delivered = function() return false end,
-    reset = function() content, reasoning = {}, {} end,
-  })
-  if fault ~= nil then return nil, fault end
-  local message = { role = "assistant", content = table.concat(content) }
-  if #reasoning > 0 then message.reasoning_content = table.concat(reasoning) end
+local function add_usage(accumulated, raw_usage)
+  local next_usage = usage_of(raw_usage)
+  if next_usage == nil then return accumulated end
+  if accumulated == nil then return next_usage end
   return {
-    id = "chatcmpl-" .. llm_router.random_hex(12), object = "chat.completion", created = os.time(),
-    choices = { { index = 0, message = message, finish_reason = "stop" } },
-    usage = usage_of(raw_usage),
-  }, nil
+    prompt_tokens = accumulated.prompt_tokens + next_usage.prompt_tokens,
+    completion_tokens = accumulated.completion_tokens + next_usage.completion_tokens,
+    total_tokens = accumulated.total_tokens + next_usage.total_tokens,
+    prompt_tokens_details = {
+      cached_tokens = accumulated.prompt_tokens_details.cached_tokens + next_usage.prompt_tokens_details.cached_tokens,
+    },
+    completion_tokens_details = {
+      reasoning_tokens = accumulated.completion_tokens_details.reasoning_tokens + next_usage.completion_tokens_details.reasoning_tokens,
+    },
+  }
+end
+
+local function complete(ctx, request)
+  local tool_context, tool_error = prepare_tool_context(request)
+  if tool_error ~= nil then return nil, tool_error end
+  if tool_context == nil or tool_context.mode == "none" then
+    local content, reasoning = {}, {}
+    local raw_usage, fault = serve(ctx, request, {
+      sink = function(kind, text)
+        if kind == "reasoning" then table.insert(reasoning, text) else table.insert(content, text) end
+      end,
+      delivered = function() return false end,
+      reset = function() content, reasoning = {}, {} end,
+    }, tool_context)
+    if fault ~= nil then return nil, fault end
+    local message = { role = "assistant", content = table.concat(content) }
+    if #reasoning > 0 then message.reasoning_content = table.concat(reasoning) end
+    return {
+      id = "chatcmpl-" .. llm_router.random_hex(12), object = "chat.completion", created = os.time(),
+      choices = { { index = 0, message = message, finish_reason = "stop" } },
+      usage = usage_of(raw_usage),
+    }, nil
+  end
+
+  local current_request = request
+  local reasoning = {}
+  local total_usage = nil
+  local last_reason = "response is not valid tool-call JSON"
+  for attempt_number = 0, MAX_STEERING_RETRIES do
+    local content = {}
+    local raw_usage, fault = serve(ctx, current_request, {
+      sink = function(kind, text)
+        if kind == "reasoning" then table.insert(reasoning, text) else table.insert(content, text) end
+      end,
+      delivered = function() return false end,
+      reset = function()
+        content = {}
+        if attempt_number == 0 then reasoning = {} end
+      end,
+    }, tool_context)
+    if fault ~= nil then return nil, fault end
+    total_usage = add_usage(total_usage, raw_usage)
+    local raw_answer = table.concat(content)
+    local parsed, parse_error = parse_tool_response(raw_answer, tool_context)
+    if parsed ~= nil then
+      local message = { role = "assistant", content = parsed.content }
+      if #reasoning > 0 then message.reasoning_content = table.concat(reasoning) end
+      if #parsed.tool_calls > 0 then message.tool_calls = parsed.tool_calls end
+      return {
+        id = "chatcmpl-" .. llm_router.random_hex(12), object = "chat.completion", created = os.time(),
+        choices = { { index = 0, message = message, finish_reason = #parsed.tool_calls > 0 and "tool_calls" or "stop" } },
+        usage = total_usage,
+      }, nil
+    end
+    last_reason = parse_error
+    if attempt_number < MAX_STEERING_RETRIES then
+      llm_router.log("info", "steering malformed tool response", {
+        operation = "complete", model = request.model, attempt = attempt_number + 1, reason = parse_error,
+      })
+      current_request = build_steering_request(request, raw_answer, parse_error, tool_context, false, false)
+    end
+  end
+  llm_router.log("warn", "tool call parsing fails", {
+    operation = "complete", model = request.model, reason = last_reason,
+  })
+  return nil, { message = "Qwen Web did not return valid tool calls: " .. last_reason, code = "upstream_error", status = 502 }
 end
 
 local function complete_stream(ctx, request, emit)
+  local tool_context, tool_error = prepare_tool_context(request)
+  if tool_error ~= nil then return nil, tool_error end
   local id = "chatcmpl-" .. llm_router.random_hex(12)
   local created = os.time()
   local started = false
@@ -819,20 +1576,120 @@ local function complete_stream(ctx, request, emit)
     emit({ id = id, object = "chat.completion.chunk", created = created,
       choices = { { index = 0, delta = delta, finish_reason = finish_reason } } })
   end
-  local raw_usage, fault = serve(ctx, request, {
-    sink = function(kind, text)
-      if kind == "reasoning" then send({ reasoning_content = text }, nil) else send({ content = text }, nil) end
-    end,
-    delivered = function() return started end,
-    reset = function() end,
-  })
-  if fault ~= nil then return nil, fault end
-  send({}, "stop")
-  local usage = usage_of(raw_usage)
-  if usage ~= nil then
-    emit({ id = id, object = "chat.completion.chunk", created = created, choices = json.array({}), usage = usage })
+
+  local function emit_usage(usage)
+    if usage ~= nil then
+      emit({ id = id, object = "chat.completion.chunk", created = created, choices = json.array({}), usage = usage })
+    end
   end
-  return nil, nil
+
+  if tool_context == nil or tool_context.mode == "none" then
+    local raw_usage, fault = serve(ctx, request, {
+      sink = function(kind, text)
+        if kind == "reasoning" then send({ reasoning_content = text }, nil) else send({ content = text }, nil) end
+      end,
+      delivered = function() return started end,
+      reset = function() end,
+    }, tool_context)
+    if fault ~= nil then return nil, fault end
+    send({}, "stop")
+    emit_usage(usage_of(raw_usage))
+    return nil, nil
+  end
+
+  local function send_tool_calls(tool_calls)
+    local indexed = {}
+    for index, tool_call in ipairs(tool_calls) do
+      table.insert(indexed, {
+        index = index - 1,
+        id = tool_call.id,
+        type = tool_call.type,
+        ["function"] = tool_call["function"],
+      })
+    end
+    send({ tool_calls = indexed }, nil)
+  end
+
+  local current_request = request
+  local content_streamed = false
+  local total_usage = nil
+  local last_reason = "response is not valid tool-call JSON"
+  for attempt_number = 0, MAX_STEERING_RETRIES do
+    local use_streamer = attempt_number == 0 and tool_context.mode == "auto"
+    local streamer, buffered = nil, nil
+    local function reset_attempt()
+      if use_streamer then
+        streamer = new_answer_streamer(function(piece)
+          if piece ~= "" then
+            content_streamed = true
+            send({ content = piece }, nil)
+          end
+        end)
+      else
+        buffered = {}
+      end
+    end
+    reset_attempt()
+
+    local raw_usage, fault = serve(ctx, current_request, {
+      sink = function(kind, text)
+        if kind == "reasoning" then
+          send({ reasoning_content = text }, nil)
+        elseif use_streamer then
+          streamer.push(text)
+        else
+          table.insert(buffered, text)
+        end
+      end,
+      delivered = function() return started end,
+      reset = function()
+        if not started then reset_attempt() end
+      end,
+    }, tool_context)
+    if fault ~= nil then return nil, fault end
+    total_usage = add_usage(total_usage, raw_usage)
+
+    if use_streamer then
+      streamer.finish()
+      if streamer.mode() == "passthrough" then
+        send({}, "stop")
+        emit_usage(total_usage)
+        return nil, nil
+      end
+    end
+
+    local raw_answer = use_streamer and streamer.raw() or table.concat(buffered)
+    local parsed, parse_error = parse_tool_response(raw_answer, tool_context)
+    if parsed ~= nil then
+      if not content_streamed and parsed.content ~= "" then
+        send({ content = parsed.content }, nil)
+      end
+      if #parsed.tool_calls > 0 then
+        send_tool_calls(parsed.tool_calls)
+      end
+      send({}, #parsed.tool_calls > 0 and "tool_calls" or "stop")
+      emit_usage(total_usage)
+      return nil, nil
+    end
+
+    if use_streamer and content_streamed and not streamer.has_trailing_tool_calls() then
+      send({}, "stop")
+      emit_usage(total_usage)
+      return nil, nil
+    end
+
+    last_reason = parse_error
+    if attempt_number < MAX_STEERING_RETRIES then
+      llm_router.log("info", "steering malformed tool response", {
+        operation = "complete_stream", model = request.model, attempt = attempt_number + 1, reason = parse_error,
+      })
+      current_request = build_steering_request(request, raw_answer, parse_error, tool_context, content_streamed, started)
+    end
+  end
+  llm_router.log("warn", "tool call parsing fails", {
+    operation = "complete_stream", model = request.model, reason = last_reason,
+  })
+  return nil, { message = "Qwen Web did not return valid tool calls: " .. last_reason, code = "upstream_error", status = 502 }
 end
 
 -- ── Model cards ──
@@ -862,10 +1719,13 @@ local function model_cards(entry)
     context_window = meta.max_context_length,
     input_modalities = { "text" },
     output_modalities = { "text" },
+    capabilities = { "tools" },
+    supported_parameters = { "tools", "tool_choice", "parallel_tool_calls" },
     endpoints = { "chat/completions" },
   }
   if capabilities.thinking == true then
-    card.capabilities = { "reasoning" }
+    card.capabilities = { "tools", "reasoning" }
+    card.supported_parameters = { "tools", "tool_choice", "parallel_tool_calls", "reasoning", "reasoning_effort" }
     card.reasoning = { supported_efforts = { "high", "medium", "none" }, default_effort = "medium", default_enabled = true }
   end
   local cards = { card }
