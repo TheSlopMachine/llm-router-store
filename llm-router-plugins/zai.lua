@@ -1,6 +1,6 @@
 --- @plugin Z.ai
 --- @author TheSlopMachine
---- @version 1.0.0
+--- @version 1.0.1
 --- @plugin_api 2.0.0
 --- @description (beta) Z.ai (Zhipu GLM, international platform): chat, thinking switch, tools, vision; GLM Flash models are free
 --- @allow_host api.z.ai
@@ -516,7 +516,7 @@ llm_router.register("zai", {
     local key = api_key_of(credential and credential.data)
     if key == "" then return { status = "unhealthy", message = "api_key is required" } end
     local client = llm_router.http_client({ timeout_ms = 15000 })
-    local resp, err = pooled_request(ctx, client, { method = "GET", url = BASE_URL .. "/models", headers = bearer(key) })
+    local resp, err = pooled_request(client, { method = "GET", url = BASE_URL .. "/models", headers = bearer(key) })
     if err then
       return { status = "unknown", message = (type(err) == "table" and err.message) or "request failed" }
     end
