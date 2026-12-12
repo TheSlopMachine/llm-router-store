@@ -1,7 +1,7 @@
 --- @plugin Groq
 --- @author TheSlopMachine
---- @version 6.0.0
---- @plugin_api 2.0.0
+--- @version 6.1.0
+--- @plugin_api 2.3.0
 --- @description Groq API: chat/reasoning, Whisper transcription/translation, Orpheus text-to-speech
 --- @allow_host api.groq.com
 
@@ -596,7 +596,10 @@ llm_router.register("groq", {
           table.insert(params, "reasoning_effort")
           reasoning = reasoning_info(m.id)
         end
-        table.insert(infos, {
+        -- Prompt Guard models are text classifiers served on chat
+        -- completions: one user message, no streaming. Their list entries
+        -- look like chat models, so they are matched by name.
+        local info = {
           name = m.id,
           display_name = name,
           context_window = m.context_window or 0,
@@ -606,7 +609,12 @@ llm_router.register("groq", {
           supported_parameters = params,
           reasoning = reasoning,
           endpoints = { "chat/completions" },
-        })
+        }
+        if m.id:find("prompt-guard", 1, true) then
+          info.streaming = false
+          info.max_messages = 1
+        end
+        table.insert(infos, info)
       end
     end
     table.sort(infos, function(a, b) return a.name < b.name end)
