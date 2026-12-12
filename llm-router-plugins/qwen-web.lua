@@ -1,7 +1,7 @@
 --- @plugin Qwen Web
 --- @author TheSlopMachine
---- @version 1.0.0
---- @plugin_api 2.0.0
+--- @version 1.2.3
+--- @plugin_api 2.1.0
 --- @description Qwen web chat (chat.qwen.ai) with your account through a headless browser in Docker: streaming, thinking, web search
 --- @license MIT
 --- @allow_host chat.qwen.ai
@@ -19,10 +19,15 @@
 --- @allow_host aplus.qwen.ai
 --- @allow_host ss.qwen.ai
 --- @allow_host dw-data-channel-sg.ucweb.com
+--- @allow_host ynuf.aliapp.org
+--- @allow_host cf.aliyun.com
+--- @allow_host acjs.aliyun.com
+--- @allow_host gm.mmstat.com
+--- @allow_host *.tdum.alibaba.com
 --- @require_api docker
---- @docker.image ghcr.io/theslopmachine/qwen-web-egress:v1.0.0@sha256:895e6c58a0e18a33ae64c110b01aad3c05038966f35ac156ef75d12d1a4a9fe0
+--- @docker.image ghcr.io/theslopmachine/qwen-web-egress:v1.1.1@sha256:7a75255c384263c3ff810defd798b3f5eae3b27386b24cf56180264f41baaa33
 --- @docker.memory_limit_mb 1536
---- @docker.cpu_limit 2
+--- @docker.cpu_limit 1
 --- @docker.pids_limit 2048
 --- @docker.container_limit 1
 
@@ -45,7 +50,7 @@ local docker = llm_router.docker
 local AUTH_BASE = "https://auth.qwen.ai"
 local CHAT_ORIGIN = "https://chat.qwen.ai"
 local SIGN_IN_URL = CHAT_ORIGIN .. "/auth"
-local IMAGE = "ghcr.io/theslopmachine/qwen-web-egress:v1.0.0@sha256:895e6c58a0e18a33ae64c110b01aad3c05038966f35ac156ef75d12d1a4a9fe0"
+local IMAGE = "ghcr.io/theslopmachine/qwen-web-egress:v1.1.1@sha256:7a75255c384263c3ff810defd798b3f5eae3b27386b24cf56180264f41baaa33"
 local KEY = "qwen"
 local PORT = 8790
 -- The web front end version and bx-v the page sends. Sign-in sends the
