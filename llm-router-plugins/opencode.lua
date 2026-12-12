@@ -1,7 +1,7 @@
 --- @plugin OpenCode
 --- @author TheSlopMachine
---- @version 1.0.0
---- @plugin_api 2.0.0
+--- @version 1.1.0
+--- @plugin_api 2.2.0
 --- @description The free OpenCode models through the official OpenCode in a container. No key required.
 --- @license MIT
 --- @allow_host opencode.ai
@@ -260,6 +260,10 @@ end
 
 llm_router.register("opencode", {
   icon = "https://opencode.ai/favicon.ico",
+
+  proxy = {
+    allow_auto_pool = false,
+  },
 
   jobs = {
     -- Brings the bridge back after a router restart.

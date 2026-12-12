@@ -1,7 +1,7 @@
 --- @plugin Google AI Studio
 --- @author TheSlopMachine
---- @version 7.0.0
---- @plugin_api 2.0.0
+--- @version 7.1.0
+--- @plugin_api 2.2.0
 --- @allow_host generativelanguage.googleapis.com
 --- @description Google Gemini models via the AI Studio API: chat, streaming, tools, embeddings, speech, transcription and image generation
 
@@ -38,8 +38,8 @@ local COOLDOWN_SCOPE = "rate_limit"
 local FREE_TIER_REASON = "free tier"
 local DEAD_SCOPE = "model_dead"
 
--- Gemini is served in most countries (not RU, BY, CN, IR and a few others): any
--- exit from a country where free proxies are common is acceptable.
+-- Gemini is served in most countries (not RU, BY, CN, IR and a few others): default
+-- country preferences for custom proxy pools.
 local PROXY_COUNTRIES =
   { "US", "DE", "FR", "GB", "NL", "CA", "SG", "JP", "IN", "BR", "PL", "ID", "TR", "SE", "IT", "ES", "KR", "AU" }
 
@@ -2777,6 +2777,7 @@ llm_router.register("google", {
   proxy = {
     default_countries = PROXY_COUNTRIES,
     allow_direct_fallback = false,
+    allow_auto_pool = false,
   },
 
   locales = {
