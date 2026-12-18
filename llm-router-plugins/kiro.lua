@@ -1,6 +1,6 @@
 --- @plugin Kiro AI
 --- @author TheSlopMachine
---- @version 6.0.0
+--- @version 6.1.1
 --- @plugin_api 2.0.0
 --- @description AWS Kiro models via device login (OAuth2 with proactive refresh)
 --- @allow_host codewhisperer.us-east-1.amazonaws.com
@@ -347,61 +347,120 @@ local function parse_frame(frame)
   return { headers = headers, payload = payload }
 end
 
-local function new_aggregate(thinking)
+-- The plugin Lua state keeps a fixed-size value stack, so joining thousands
+-- of response fragments with one table.concat call overflows it. Grouped
+-- joining keeps the live operand count flat for responses of any length.
+local JOIN_GROUP_SIZE = 256
+
+local function join_parts(parts)
+  local count = #parts
+  if count <= JOIN_GROUP_SIZE then return table.concat(parts, "") end
+  local groups = {}
+  local index = 1
+  while index <= count do
+    local stop = math.min(index + JOIN_GROUP_SIZE - 1, count)
+    local pieces = {}
+    for position = index, stop do
+      pieces[#pieces + 1] = parts[position]
+    end
+    groups[#groups + 1] = table.concat(pieces, "")
+    index = stop + 1
+  end
+  return join_parts(groups)
+end
+
+-- One decoder for unary and streaming responses. `sink(kind, value)` gets
+-- "content" and "reasoning" text slices and finished "tool" calls in order.
+local function new_decoder(thinking, sink)
   return {
-    content = {},
-    reasoning = {},
-    prompt_tokens = 0,
-    completion_tokens = 0,
-    total_tokens = 0,
-    finish_reason = "",
-    tool_calls = {},
-    builders = {},
-    order = {},
+    sink = sink,
     split = thinking == true,
     think_state = { thinkingMode = false, pending = "" },
+    builders = {},
+    order = {},
+    open_tool_id = nil,
+    tool_count = 0,
+    has_output = false,
+    stop_reason = "",
+    usage = nil,
+    exception = nil,
   }
 end
 
-local function flush_builder(state, id)
-  local b = state.builders[id]
-  if b == nil or b.name == nil or b.name == "" then return end
-  local args = b.args:match("^%s*(.-)%s*$")
-  if args == "" then args = "{}" end
-  table.insert(state.tool_calls, { id = id, type = "function", ["function"] = { name = b.name, arguments = args } })
-  state.finish_reason = "tool_calls"
-  state.builders[id] = nil
+local function decoder_text(state, kind, text)
+  if text == "" then return end
+  if kind == "content" and text:match("%S") then state.has_output = true end
+  state.sink(kind, text)
 end
 
-local function consume_event(state, frame)
+-- Every call gets its own index: OpenAI clients and the router's Anthropic
+-- and Google writers merge stream deltas that share one.
+local function flush_builder(state, id)
+  local b = state.builders[id]
+  if b == nil or b.name == "" then return end
+  local args = b.args:match("^%s*(.-)%s*$")
+  if args == "" then args = "{}" end
+  state.sink("tool", {
+    index = state.tool_count,
+    id = id,
+    type = "function",
+    ["function"] = { name = b.name, arguments = args },
+  })
+  state.tool_count = state.tool_count + 1
+  state.has_output = true
+  state.builders[id] = nil
+  if state.open_tool_id == id then state.open_tool_id = nil end
+end
+
+local function decode_frame(state, frame)
+  if state.exception then return end
+  -- A 200 stream can still end in an AWS exception frame (throttling, a
+  -- mid-stream fault). It replaces the reply, so it must not pass as one.
+  local message_type = frame.headers[":message-type"]
+  if message_type ~= nil and message_type ~= "event" then
+    local p = frame.payload
+    local message = frame.headers[":error-message"] or p.message or p.Message or p.raw or ""
+    state.exception = {
+      kind = frame.headers[":exception-type"] or frame.headers[":error-code"] or message_type,
+      message = tostring(message),
+    }
+    return
+  end
   local etype = frame.headers[":event-type"]
   local p = frame.payload
   if etype == "assistantResponseEvent" or etype == "codeEvent" then
     local content = p.content
-    if type(content) == "string" and content ~= "" then
-      if state.split then
-        split_thinking(state.think_state, content, state.content, state.reasoning)
-      else
-        table.insert(state.content, content)
-      end
-    end
+    if type(content) ~= "string" or content == "" then return end
+    if not state.split then return decoder_text(state, "content", content) end
+    local content_parts, reasoning_parts = {}, {}
+    split_thinking(state.think_state, content, content_parts, reasoning_parts)
+    decoder_text(state, "content", join_parts(content_parts))
+    decoder_text(state, "reasoning", join_parts(reasoning_parts))
   elseif etype == "reasoningContentEvent" then
-    local text = reasoning_text(p)
-    if text ~= "" then table.insert(state.reasoning, text) end
+    decoder_text(state, "reasoning", reasoning_text(p))
   elseif etype == "metricsEvent" then
     local m = p.metricsEvent or p
-    state.prompt_tokens = m.inputTokens or 0
-    state.completion_tokens = m.outputTokens or 0
-    state.total_tokens = state.prompt_tokens + state.completion_tokens
+    local input_tokens = tonumber(m.inputTokens) or 0
+    local output_tokens = tonumber(m.outputTokens) or 0
+    if input_tokens > 0 or output_tokens > 0 then
+      state.usage = {
+        prompt_tokens = input_tokens,
+        completion_tokens = output_tokens,
+        total_tokens = input_tokens + output_tokens,
+      }
+    end
+  elseif etype == "metadataEvent" then
+    if type(p.stopReason) == "string" then state.stop_reason = p.stopReason end
   elseif etype == "toolUseEvent" then
     local id = p.toolUseId or ""
-    if id == "" then id = "call_" .. tostring(os.time()) end
+    if id == "" then id = state.open_tool_id or ("call_" .. llm_router.random_hex(12)) end
     local b = state.builders[id]
     if b == nil then
       b = { name = "", args = "" }
       state.builders[id] = b
       table.insert(state.order, id)
     end
+    state.open_tool_id = id
     if type(p.name) == "string" and p.name ~= "" then b.name = p.name end
     local is_string_input = false
     if p.input ~= nil then
@@ -412,38 +471,39 @@ local function consume_event(state, frame)
         b.args = json.encode(p.input)
       end
     end
-    local should_emit = false
-    if p.stop == true then
-      should_emit = true
-    elseif not is_string_input and p.input ~= nil and b.name ~= "" then
-      should_emit = true
-    end
-    if should_emit then flush_builder(state, id) end
-  elseif etype == "messageStopEvent" then
-    if state.finish_reason == "" then state.finish_reason = "stop" end
+    if p.stop == true or (not is_string_input and p.input ~= nil and b.name ~= "") then flush_builder(state, id) end
   end
 end
 
-local function aggregate_response(body, thinking)
-  local state = new_aggregate(thinking)
-  local frames = split_frames(body)
-  for _, f in ipairs(frames) do
-    local frame = parse_frame(f)
-    if frame then consume_event(state, frame) end
-  end
-  if state.think_state.pending ~= "" then
-    if state.think_state.thinkingMode then
-      table.insert(state.reasoning, state.think_state.pending)
-    else
-      table.insert(state.content, state.think_state.pending)
-    end
-    state.think_state.pending = ""
-  end
+-- Flushes a held thinking tag fragment and any tool call whose stop flag
+-- never came, then returns the OpenAI finish reason.
+local function finish_decoder(state)
+  if state.exception then return "stop" end
+  local pending = state.think_state.pending
+  state.think_state.pending = ""
+  if pending ~= "" then decoder_text(state, state.think_state.thinkingMode and "reasoning" or "content", pending) end
   for _, id in ipairs(state.order) do
-    if state.builders[id] and state.builders[id].name ~= "" then flush_builder(state, id) end
+    flush_builder(state, id)
   end
-  return state
+  if state.tool_count > 0 then return "tool_calls" end
+  local reason = state.stop_reason:upper()
+  if reason:find("MAX_TOKENS", 1, true) or reason:find("LENGTH", 1, true) then return "length" end
+  if reason:find("CONTENT_FILTER", 1, true) or reason:find("GUARDRAIL", 1, true) then return "content_filter" end
+  return "stop"
 end
+
+-- AWS exception types mapped to the HTTP status map_upstream understands,
+-- so an in-stream failure gets the same park and failover as a status one.
+local function exception_status(kind)
+  local lower = tostring(kind):lower()
+  if lower:find("throttl", 1, true) or lower:find("quota", 1, true) then return 429 end
+  if lower:find("validation", 1, true) then return 400 end
+  if lower:find("expiredtoken", 1, true) or lower:find("unauthorized", 1, true) then return 401 end
+  if lower:find("accessdenied", 1, true) then return 403 end
+  return 502
+end
+
+local EMPTY_RESPONSE_ERROR = { message = "kiro returned an empty response", code = "server_error", status = 502 }
 
 -- ── Request transform ──
 
@@ -1024,8 +1084,10 @@ local function map_upstream(ctx, resp, cred_id)
     return "done", { message = message, code = code, status = resp.status }
   end
   llm_router.log("debug", "unexpected status", { status = resp.status, code = "server_error", cred_id = cred_id })
-  return "proxy",
-    { message = "kiro returned status " .. tostring(resp.status), code = "server_error", status = resp.status }
+  local message = "kiro returned status " .. tostring(resp.status)
+  local detail = upstream_detail(resp.body)
+  if detail ~= "" then message = message .. ": " .. detail end
+  return "proxy", { message = message, code = "server_error", status = resp.status }
 end
 
 -- Expiry check moved out of needs_refresh: true when the token needs a
@@ -1098,44 +1160,60 @@ local function do_refresh(ctx, data)
   return merged
 end
 
--- The plugin Lua state keeps a fixed-size value stack, so joining thousands
--- of response fragments with one table.concat call overflows it. Grouped
--- joining keeps the live operand count flat for responses of any length.
-local JOIN_GROUP_SIZE = 256
-
-local function join_parts(parts)
-  local count = #parts
-  if count <= JOIN_GROUP_SIZE then return table.concat(parts, "") end
-  local groups = {}
-  local index = 1
-  while index <= count do
-    local stop = math.min(index + JOIN_GROUP_SIZE - 1, count)
-    local pieces = {}
-    for position = index, stop do
-      pieces[#pieces + 1] = parts[position]
-    end
-    groups[#groups + 1] = table.concat(pieces, "")
-    index = stop + 1
+-- An exception frame or a plain stop with no text and no tool call is a
+-- failed attempt: returns map_upstream's (action, error), or nil when the
+-- reply is usable. A length or content filter finish is a real answer even
+-- when it carries no text.
+local function decoder_failure(ctx, state, cred_id, finish)
+  if state.exception then
+    local resp = {
+      status = exception_status(state.exception.kind),
+      headers = {},
+      body = json.encode({ message = state.exception.message, reason = state.exception.kind }),
+    }
+    llm_router.log("warn", "stream exception", { cred_id = cred_id, reason = state.exception.kind })
+    return map_upstream(ctx, resp, cred_id)
   end
-  return join_parts(groups)
+  if not state.has_output and finish == "stop" then
+    llm_router.log("warn", "empty response", { cred_id = cred_id, reason = state.stop_reason })
+    return "proxy", EMPTY_RESPONSE_ERROR
+  end
+  return nil
 end
 
--- Shared unary completion assembly: aggregated Kiro response → OpenAI.
-local function assemble_completion(body, thinking, full_model)
-  local state = aggregate_response(body, thinking)
-  local text = join_parts(state.content)
-  local reasoning = join_parts(state.reasoning)
-  local finish = state.finish_reason
-  if finish == "" then finish = "stop" end
-  if #state.tool_calls > 0 then finish = "tool_calls" end
-  local total = state.total_tokens
-  if total == 0 then
-    local completion = math.max(1, math.floor(#body / 4))
-    total = state.prompt_tokens + completion
-    state.completion_tokens = completion
+-- One retry covers a transient empty reply. A prompt that keeps getting
+-- nothing must not drain every account.
+local MAX_EMPTY_ATTEMPTS = 2
+
+-- Unary Kiro response to an OpenAI completion, or nil plus decoder_failure's
+-- action and error.
+local function assemble_completion(ctx, body, thinking, full_model, cred_id)
+  local content, reasoning, tool_calls = {}, {}, {}
+  local state = new_decoder(thinking, function(kind, value)
+    if kind == "content" then
+      table.insert(content, value)
+    elseif kind == "reasoning" then
+      table.insert(reasoning, value)
+    else
+      value.index = nil
+      table.insert(tool_calls, value)
+    end
+  end)
+  for _, raw in ipairs(split_frames(body)) do
+    local frame = parse_frame(raw)
+    if frame then decode_frame(state, frame) end
   end
-  local message = { role = "assistant", content = text, tool_calls = state.tool_calls }
-  if reasoning ~= "" then message.reasoning_content = reasoning end
+  local finish = finish_decoder(state)
+  local action, failure = decoder_failure(ctx, state, cred_id, finish)
+  if action then return nil, action, failure end
+  local usage = state.usage
+  if usage == nil then
+    local completion = math.max(1, math.floor(#body / 4))
+    usage = { prompt_tokens = 0, completion_tokens = completion, total_tokens = completion }
+  end
+  local message = { role = "assistant", content = join_parts(content), tool_calls = tool_calls }
+  local reasoning_content = join_parts(reasoning)
+  if reasoning_content ~= "" then message.reasoning_content = reasoning_content end
   return {
     id = "kiro-" .. tostring(os.time()),
     object = "chat.completion",
@@ -1144,11 +1222,7 @@ local function assemble_completion(body, thinking, full_model)
     choices = {
       { index = 0, message = message, finish_reason = finish },
     },
-    usage = {
-      prompt_tokens = state.prompt_tokens,
-      completion_tokens = state.completion_tokens,
-      total_tokens = total,
-    },
+    usage = usage,
   }
 end
 
@@ -1570,6 +1644,7 @@ llm_router.register("kiro", {
     if payload_err then return nil, payload_err end
     local client = llm_router.http_client({ timeout_ms = STREAM_TIMEOUT_MS })
     local last_err = nil
+    local empty_attempts = 0
     for _, cred in ipairs(llm_router.credentials.list()) do
       llm_router.log("debug", "trying credential", { cred_id = cred.id, model = request.model_name })
       payload.profileArn = profile_arn_for(cred)
@@ -1580,18 +1655,24 @@ llm_router.register("kiro", {
           headers = generate_headers(cred),
           body = json.encode(payload),
         })
-        if err == nil and resp.status == 200 then
-          return assemble_completion(resp.body, thinking, request.model)
-        elseif err ~= nil then
-          last_err = err
-          if not client:rotate_proxy() then break end
+        local action, terr
+        if err ~= nil then
+          action, terr = "proxy", err
+        elseif resp.status == 200 then
+          local completion
+          completion, action, terr = assemble_completion(ctx, resp.body, thinking, request.model, cred.id)
+          if completion then return completion end
+          if terr == EMPTY_RESPONSE_ERROR then
+            empty_attempts = empty_attempts + 1
+            if empty_attempts >= MAX_EMPTY_ATTEMPTS then return nil, terr end
+          end
         else
-          local action, terr = map_upstream(ctx, resp, cred.id)
-          if action == "done" then return nil, terr end
-          last_err = terr
-          if action == "cred" then break end
-          if not client:rotate_proxy() then break end
+          action, terr = map_upstream(ctx, resp, cred.id)
         end
+        if action == "done" then return nil, terr end
+        last_err = terr
+        if action == "cred" then break end
+        if not client:rotate_proxy() then break end
       end
     end
     local exhausted = final_error(last_err)
@@ -1608,6 +1689,7 @@ llm_router.register("kiro", {
     if payload_err then return nil, payload_err end
     local client = llm_router.http_client({ timeout_ms = STREAM_TIMEOUT_MS })
     local last_err = nil
+    local empty_attempts = 0
     for _, cred in ipairs(llm_router.credentials.list()) do
       llm_router.log("debug", "trying credential", { cred_id = cred.id, model = request.model })
       payload.profileArn = profile_arn_for(cred)
@@ -1615,14 +1697,18 @@ llm_router.register("kiro", {
         local response_id = "kiro-" .. tostring(os.time())
         local created = os.time()
         local buffer = ""
-        local builders = {}
-        local saw_tool = false
         local first = true
-        local done = false
+        local emitted = false
         local st = { fatal = false, next_cred = false }
-        local stream_usage = nil
-        local think_state = { thinkingMode = false, pending = "" }
-        local function emit_delta(delta)
+        local state = new_decoder(thinking, function(kind, value)
+          local delta
+          if kind == "content" then
+            delta = { content = value }
+          elseif kind == "reasoning" then
+            delta = { reasoning_content = value }
+          else
+            delta = { tool_calls = { value } }
+          end
           if first then delta.role = "assistant" end
           first = false
           emit({
@@ -1632,113 +1718,23 @@ llm_router.register("kiro", {
             model = model,
             choices = { { index = 0, delta = delta } },
           })
-          done = true
-        end
-        local generate = generate_url(cred, ctx.provider_config)
+          emitted = true
+        end)
         local _, stream_err = client_stream_raw(
           ctx,
           client,
           generate_headers(cred),
           payload,
-          generate,
+          generate_url(cred, ctx.provider_config),
           cred.id,
           st,
           function(bytes)
             buffer = buffer .. bytes
-            while true do
-              if #buffer < 16 then break end
-              local total = u32be(buffer, 1)
-              if total < 16 or total > #buffer then break end
-              local frame = parse_frame(buffer:sub(1, total))
-              buffer = buffer:sub(total + 1)
-              if frame then
-                local etype = frame.headers[":event-type"]
-                local p = frame.payload
-                if etype == "assistantResponseEvent" or etype == "codeEvent" then
-                  if type(p.content) == "string" and p.content ~= "" then
-                    if thinking then
-                      local content_parts, reasoning_parts = {}, {}
-                      split_thinking(think_state, p.content, content_parts, reasoning_parts)
-                      local text = table.concat(content_parts, "")
-                      local reasoning = table.concat(reasoning_parts, "")
-                      if text ~= "" then emit_delta({ content = text }) end
-                      if reasoning ~= "" then emit_delta({ reasoning_content = reasoning }) end
-                    else
-                      local delta = { content = p.content }
-                      if first then delta.role = "assistant" end
-                      first = false
-                      emit({
-                        id = response_id,
-                        object = "chat.completion.chunk",
-                        created = created,
-                        model = model,
-                        choices = { { index = 0, delta = delta } },
-                      })
-                      done = true
-                    end
-                  end
-                elseif etype == "reasoningContentEvent" then
-                  local text = reasoning_text(p)
-                  if text ~= "" then emit_delta({ reasoning_content = text }) end
-                elseif etype == "toolUseEvent" then
-                  local id = p.toolUseId or ""
-                  if id == "" then id = "call_" .. tostring(os.time()) end
-                  local b = builders[id]
-                  if b == nil then
-                    b = { name = "", args = "" }
-                    builders[id] = b
-                  end
-                  if type(p.name) == "string" and p.name ~= "" then b.name = p.name end
-                  local is_string = false
-                  if p.input ~= nil then
-                    if type(p.input) == "string" then
-                      b.args = b.args .. p.input
-                      is_string = true
-                    else
-                      b.args = json.encode(p.input)
-                    end
-                  end
-                  local should = false
-                  if p.stop == true then
-                    should = true
-                  elseif not is_string and p.input ~= nil and b.name ~= "" then
-                    should = true
-                  end
-                  if should and b.name ~= "" then
-                    local args = b.args:match("^%s*(.-)%s*$")
-                    if args == "" then args = "{}" end
-                    saw_tool = true
-                    local delta = {
-                      tool_calls = {
-                        {
-                          index = 0,
-                          id = id,
-                          type = "function",
-                          ["function"] = { name = b.name, arguments = args },
-                        },
-                      },
-                    }
-                    if first then delta.role = "assistant" end
-                    first = false
-                    emit({
-                      id = response_id,
-                      object = "chat.completion.chunk",
-                      created = created,
-                      model = model,
-                      choices = { { index = 0, delta = delta } },
-                    })
-                    done = true
-                    builders[id] = nil
-                  end
-                elseif etype == "metricsEvent" then
-                  local m = p.metricsEvent or p
-                  local itok = tonumber(m.inputTokens) or 0
-                  local otok = tonumber(m.outputTokens) or 0
-                  if itok > 0 or otok > 0 then
-                    stream_usage = { prompt_tokens = itok, completion_tokens = otok, total_tokens = itok + otok }
-                  end
-                end
-              end
+            local frames
+            frames, buffer = split_frames(buffer)
+            for _, raw in ipairs(frames) do
+              local frame = parse_frame(raw)
+              if frame then decode_frame(state, frame) end
             end
           end
         )
@@ -1748,29 +1744,31 @@ llm_router.register("kiro", {
           if st.next_cred then break end
           -- A stream that emitted already belongs to that attempt: surface
           -- instead of failing over mid-stream.
-          if done then return nil, last_err end
+          if emitted then return nil, last_err end
           if not client:rotate_proxy() then break end
         else
-          if thinking and think_state.pending ~= "" then
-            if think_state.thinkingMode then
-              emit_delta({ reasoning_content = think_state.pending })
-            else
-              emit_delta({ content = think_state.pending })
-            end
-            think_state.pending = ""
+          local finish = finish_decoder(state)
+          local action, terr = decoder_failure(ctx, state, cred.id, finish)
+          if action == nil then
+            local last = {
+              id = response_id,
+              object = "chat.completion.chunk",
+              created = created,
+              model = model,
+              choices = { { index = 0, delta = {}, finish_reason = finish } },
+            }
+            if state.usage then last.usage = state.usage end
+            emit(last)
+            return
           end
-          local finish = "stop"
-          if saw_tool then finish = "tool_calls" end
-          local last = {
-            id = response_id,
-            object = "chat.completion.chunk",
-            created = created,
-            model = model,
-            choices = { { index = 0, delta = {}, finish_reason = finish } },
-          }
-          if stream_usage then last.usage = stream_usage end
-          emit(last)
-          return
+          if emitted or action == "done" then return nil, terr end
+          if terr == EMPTY_RESPONSE_ERROR then
+            empty_attempts = empty_attempts + 1
+            if empty_attempts >= MAX_EMPTY_ATTEMPTS then return nil, terr end
+          end
+          last_err = terr
+          if action == "cred" then break end
+          if not client:rotate_proxy() then break end
         end
       end
     end
