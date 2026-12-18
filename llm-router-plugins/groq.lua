@@ -1,7 +1,7 @@
 --- @plugin Groq
 --- @author TheSlopMachine
---- @version 6.1.0
---- @plugin_api 2.3.0
+--- @version 6.2.0
+--- @plugin_api 2.4.0
 --- @description Groq API: chat/reasoning, Whisper transcription/translation, Orpheus text-to-speech
 --- @allow_host api.groq.com
 
@@ -272,7 +272,10 @@ local function attempt(client, model_name, send)
     local action, value = nil, nil
     for _ = 1, MAX_EXIT_ATTEMPTS do
       action, value = send(cred, key)
-      if action == "ok" then return value end
+      if action == "ok" then
+        llm_router.credentials.stick(cred.id)
+        return value
+      end
       if action == "stop" then return nil, value end
       last_err = value
       if action == "cred" then break end

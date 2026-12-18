@@ -1,7 +1,7 @@
 --- @plugin OpenRouter
 --- @author llm-router
---- @version 2.0.0
---- @plugin_api 2.0.0
+--- @version 2.1.0
+--- @plugin_api 2.4.0
 --- @allow_host openrouter.ai
 --- @description OpenRouter API: chat (unary and streaming), embeddings, speech-to-text, text-to-speech, image and video generation, model discovery and health probes
 
@@ -369,6 +369,9 @@ local function build_payload(request, stream)
   end
   payload.model = request.model_name
   payload.stream = stream
+  if payload.session_id == nil and type(request.session_id) == "string" and request.session_id ~= "" then
+    payload.session_id = request.session_id
+  end
   if not stream then payload.stream_options = nil end
   return payload
 end
@@ -383,13 +386,17 @@ local function unary_post(ctx, spec)
     llm_router.log("debug", "trying credential", { cred_id = cred.id, model = spec.model, endpoint = spec.endpoint })
     local key = api_key_of(cred.data)
     for _ = 1, MAX_EXIT_ATTEMPTS do
+      local headers = {
+        ["Authorization"] = "Bearer " .. key,
+        ["Content-Type"] = spec.content_type or "application/json",
+      }
+      if type(spec.session_id) == "string" and spec.session_id ~= "" then
+        headers["X-Session-ID"] = spec.session_id
+      end
       local resp, call_err = client:request({
         method = "POST",
         url = BASE_URL .. spec.path,
-        headers = {
-          ["Authorization"] = "Bearer " .. key,
-          ["Content-Type"] = spec.content_type or "application/json",
-        },
+        headers = headers,
         body = spec.body,
       })
       if call_err ~= nil then
@@ -401,7 +408,10 @@ local function unary_post(ctx, spec)
         local status = resp.status
         if envelope == nil and spec.success[status] then
           local value, read_err = spec.read(resp)
-          if value ~= nil then return value, nil end
+          if value ~= nil then
+            llm_router.credentials.stick(cred.id)
+            return value, nil
+          end
           return nil, read_err
         end
         if envelope ~= nil and spec.success[status] then
@@ -733,10 +743,14 @@ local function stream_once(ctx, payload, request, emit)
       local failure = nil
       local disposition = nil
       local mid_error = nil
+      local stream_headers = { ["Authorization"] = "Bearer " .. key, ["Content-Type"] = "application/json" }
+      if type(request.session_id) == "string" and request.session_id ~= "" then
+        stream_headers["X-Session-ID"] = request.session_id
+      end
       local _, stream_err = client:stream({
         method = "POST",
         url = BASE_URL .. "/chat/completions",
-        headers = { ["Authorization"] = "Bearer " .. key, ["Content-Type"] = "application/json" },
+        headers = stream_headers,
         body = json.encode(payload),
         on_response = function(r)
           if r.status == 200 then return nil end
@@ -782,6 +796,7 @@ local function stream_once(ctx, payload, request, emit)
         failure, disposition = classify_failure(ctx, cred, number_or(mid_error.code, 502), mid_error, nil)
         llm_router.log("warn", "stream fails", { code = failure.code, cred_id = cred.id, event = "stream_error" })
       else
+        llm_router.credentials.stick(cred.id)
         return nil, nil
       end
       if emitted then return nil, failure end
@@ -1038,6 +1053,7 @@ llm_router.register("openrouter", {
       model = request.model,
       endpoint = "chat/completions",
       path = "/chat/completions",
+      session_id = request.session_id,
       body = json.encode(payload),
       success = { [200] = true },
       timeout_ms = UNARY_TIMEOUT_MS,

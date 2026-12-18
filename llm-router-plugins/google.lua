@@ -1,7 +1,7 @@
 --- @plugin Google AI Studio
 --- @author TheSlopMachine
---- @version 7.1.0
---- @plugin_api 2.2.0
+--- @version 7.2.0
+--- @plugin_api 2.4.0
 --- @allow_host generativelanguage.googleapis.com
 --- @description Google Gemini models via the AI Studio API: chat, streaming, tools, embeddings, speech, transcription and image generation
 
@@ -2179,6 +2179,7 @@ local function run(ctx, spec)
         local started = os.time()
         local kind, value, tag = spec.attempt(env, client, key, cred)
         if kind == "ok" then
+          llm_router.credentials.stick(cred.id)
           llm_router.log(
             "debug",
             "request served",

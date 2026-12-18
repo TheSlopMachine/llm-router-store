@@ -1,7 +1,7 @@
 --- @plugin Qwen Web
 --- @author TheSlopMachine
---- @version 1.3.0
---- @plugin_api 2.1.0
+--- @version 1.4.0
+--- @plugin_api 2.4.0
 --- @description Qwen web chat (chat.qwen.ai) with your account through a headless browser in Docker: streaming, thinking, tools, web search
 --- @license MIT
 --- @allow_host chat.qwen.ai
@@ -61,6 +61,9 @@ local BX_VERSION = "2.5.37"
 local USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
 local SEARCH_SUFFIX = "-search"
 local SESSION_SCOPE = "session"
+local CHAT_SESSION_SCOPE = "chat_session"
+local CHAT_SESSION_TTL_SECONDS = 900
+local CHAT_SESSION_INDEX_KEY = "_active"
 -- A token this close to its expiry is renewed before use.
 local TOKEN_MARGIN_SECONDS = 60
 local REQUEST_TIMEOUT_MS = 30000
@@ -1221,15 +1224,81 @@ local function feature_config(effort, search)
   return config
 end
 
-local function completion_body(chat_id, model, search, request, tool_context)
+local function delta_messages_of(messages)
+  local last_assistant = 0
+  for i = #messages, 1, -1 do
+    if messages[i].role == "assistant" then
+      last_assistant = i
+      break
+    end
+  end
+  if last_assistant == 0 or last_assistant >= #messages then return nil end
+  local delta = {}
+  for i = last_assistant + 1, #messages do
+    table.insert(delta, messages[i])
+  end
+  return delta
+end
+
+local function load_chat_session(session_id, credential_id, model, search)
+  if type(session_id) ~= "string" or session_id == "" then return nil end
+  local saved = llm_router.storage.get(CHAT_SESSION_SCOPE, session_id)
+  if type(saved) ~= "table" then return nil end
+  if saved.expires_at == nil or saved.expires_at <= os.time() then return nil end
+  if saved.credential_id ~= credential_id or saved.model ~= model or saved.search ~= search then return nil end
+  if type(saved.chat_id) ~= "string" or saved.chat_id == "" then return nil end
+  if type(saved.parent_id) ~= "string" or saved.parent_id == "" then return nil end
+  return saved
+end
+
+local function update_chat_index(session_id, entry)
+  local active = llm_router.storage.get(CHAT_SESSION_SCOPE, CHAT_SESSION_INDEX_KEY)
+  if type(active) ~= "table" then active = {} end
+  if entry == nil then
+    active[session_id] = nil
+  else
+    active[session_id] = {
+      chat_id = entry.chat_id,
+      credential_id = entry.credential_id,
+      expires_at = entry.expires_at,
+    }
+  end
+  llm_router.storage.set(CHAT_SESSION_SCOPE, CHAT_SESSION_INDEX_KEY, active, { ttl = CHAT_SESSION_TTL_SECONDS * 2 })
+end
+
+local function save_chat_session(session_id, credential_id, chat_id, parent_id, model, search)
+  if type(session_id) ~= "string" or session_id == "" then return end
+  if type(chat_id) ~= "string" or chat_id == "" then return end
+  if type(parent_id) ~= "string" or parent_id == "" then return end
+  local entry = {
+    chat_id = chat_id,
+    parent_id = parent_id,
+    credential_id = credential_id,
+    model = model,
+    search = search,
+    expires_at = os.time() + CHAT_SESSION_TTL_SECONDS,
+  }
+  llm_router.storage.set(CHAT_SESSION_SCOPE, session_id, entry, { ttl = CHAT_SESSION_TTL_SECONDS * 2 })
+  update_chat_index(session_id, entry)
+end
+
+local function delete_chat_session(session_id)
+  if type(session_id) ~= "string" or session_id == "" then return end
+  llm_router.storage.delete(CHAT_SESSION_SCOPE, session_id)
+  update_chat_index(session_id, nil)
+end
+
+local function completion_body(chat_id, parent_id, messages, model, search, request, tool_context)
   local now = os.time()
+  local top_parent = (type(parent_id) == "string" and parent_id ~= "") and parent_id or ""
+  local json_parent = (type(parent_id) == "string" and parent_id ~= "") and parent_id or json.null
   return json.encode({
     stream = true, version = "2.1", incremental_output = true,
     chatId = chat_id, chat_id = chat_id, chat_mode = "normal", model = model,
-    parentId = "", parent_id = json.null, timestamp = now,
+    parentId = top_parent, parent_id = json_parent, timestamp = now,
     messages = { {
-      id = json.null, fid = uuid4(), parentId = json.null, parent_id = json.null, childrenIds = { uuid4() },
-      role = "user", content = prompt_of(request.messages, tool_context), user_action = "chat", files = json.array({}),
+      id = json.null, fid = uuid4(), parentId = json_parent, parent_id = json_parent, childrenIds = { uuid4() },
+      role = "user", content = prompt_of(messages, tool_context), user_action = "chat", files = json.array({}),
       timestamp = now, models = { model }, model = "", chat_type = "t2t", sub_chat_type = "t2t",
       feature_config = feature_config(request.reasoning_effort, search),
       extra = { meta = { subChatType = "t2t" } },
@@ -1328,18 +1397,29 @@ end
 
 -- Runs one completion. sink(kind, text) receives "reasoning" and "content"
 -- in order. Returns the upstream usage or a problem.
-local function run_completion(account, token, model, search, request, tool_context, sink)
+local function run_completion(credential_id, account, token, model, search, request, tool_context, sink, reused_chat)
   local started_at = os.time()
-  local chat_id, chat_issue = create_chat(account, token, model)
-  if chat_issue ~= nil then
-    llm_router.log("warn", "chat not created", { operation = "create_chat", reason = chat_issue.kind, error = chat_issue.message })
-    return nil, chat_issue
+  local chat_id = nil
+  local parent_id = nil
+  local messages = request.messages
+  local can_reuse = tool_context == nil and type(request.session_id) == "string" and request.session_id ~= ""
+  if reused_chat ~= nil then
+    chat_id = reused_chat.chat_id
+    parent_id = reused_chat.parent_id
+    messages = reused_chat.messages
+  else
+    local created_id, chat_issue = create_chat(account, token, model)
+    if chat_issue ~= nil then
+      llm_router.log("warn", "chat not created", { operation = "create_chat", reason = chat_issue.kind, error = chat_issue.message })
+      return nil, chat_issue
+    end
+    chat_id = created_id
   end
   local chat_created_at = os.time()
   local state = { titles = {}, thoughts = {}, plain = {} }
   local head_issue = nil
   local body = egress_body(account, token, "POST", "/api/v2/chat/completions?chat_id=" .. chat_id,
-    completion_body(chat_id, model, search, request, tool_context))
+    completion_body(chat_id, parent_id, messages, model, search, request, tool_context))
   local container_client = docker.open_http(KEY, PORT, { timeout_ms = STREAM_TIMEOUT_MS })
   local _, fault = with_container(function()
     return container_client:stream({
@@ -1354,9 +1434,18 @@ local function run_completion(account, token, model, search, request, tool_conte
     })
   end)
   local answered_at = os.time()
-  delete_chat(account, token, chat_id)
+  local keep_chat = can_reuse and state.finished and type(state.response_id) == "string" and state.response_id ~= ""
+  if keep_chat then
+    save_chat_session(request.session_id, credential_id, chat_id, state.response_id, model, search)
+  elseif reused_chat ~= nil then
+    delete_chat_session(request.session_id)
+    delete_chat(account, token, chat_id)
+  else
+    delete_chat(account, token, chat_id)
+  end
   llm_router.log("debug", "completion timings", {
     operation = "completion", model = model,
+    reused = reused_chat ~= nil,
     create_seconds = chat_created_at - started_at,
     answer_seconds = answered_at - chat_created_at,
     delete_seconds = os.time() - answered_at,
@@ -1380,13 +1469,32 @@ end
 -- fails before any output. A rejected token is renewed for the second try;
 -- a challenged page is replaced by the container. A second failure of the
 -- same kind blames the account.
-local function attempt(account, model, search, request, tool_context, output)
+local function attempt(credential_id, account, model, search, request, tool_context, output)
   local token, issue = access_token(account, false)
   if token == nil then return nil, issue end
   disable_memory(account, token)
-  local usage, completion_issue = run_completion(account, token, model, search, request, tool_context, output.sink)
-  if completion_issue == nil or output.delivered()
-    or (completion_issue.kind ~= "auth" and completion_issue.kind ~= "challenge") then
+  local reused_chat = nil
+  if tool_context == nil then
+    local saved = load_chat_session(request.session_id, credential_id, model, search)
+    local delta = saved ~= nil and delta_messages_of(request.messages) or nil
+    if saved ~= nil and delta ~= nil then
+      reused_chat = { chat_id = saved.chat_id, parent_id = saved.parent_id, messages = delta }
+    end
+  end
+  local usage, completion_issue = run_completion(credential_id, account, token, model, search, request, tool_context, output.sink, reused_chat)
+  if completion_issue == nil or output.delivered() then
+    return usage, completion_issue
+  end
+  -- If a reused upstream chat failed before output, retry once in a fresh chat
+  -- with the full transcript before blaming the account.
+  if reused_chat ~= nil and completion_issue.kind ~= "auth" and completion_issue.kind ~= "challenge" and completion_issue.kind ~= "model_limit" then
+    output.reset()
+    usage, completion_issue = run_completion(credential_id, account, token, model, search, request, tool_context, output.sink, nil)
+    if completion_issue == nil or output.delivered() then
+      return usage, completion_issue
+    end
+  end
+  if completion_issue.kind ~= "auth" and completion_issue.kind ~= "challenge" then
     return usage, completion_issue
   end
   if completion_issue.kind == "auth" then
@@ -1395,7 +1503,7 @@ local function attempt(account, model, search, request, tool_context, output)
   end
   local first_kind = completion_issue.kind
   output.reset()
-  usage, completion_issue = run_completion(account, token, model, search, request, tool_context, output.sink)
+  usage, completion_issue = run_completion(credential_id, account, token, model, search, request, tool_context, output.sink, nil)
   if completion_issue ~= nil and completion_issue.kind == first_kind then
     completion_issue.kind = first_kind == "auth" and "invalid_credentials" or "risk"
   end
@@ -1432,9 +1540,10 @@ local function serve(ctx, request, output, tool_context)
     elseif account ~= nil then
       tried = tried + 1
       output.reset()
-      local usage, issue = attempt(account, model, search, request, tool_context, output)
+      local usage, issue = attempt(credential_entry.id, account, model, search, request, tool_context, output)
       if issue == nil then
         llm_router.storage.delete(RISK_STREAK_SCOPE, credential_entry.id)
+        llm_router.credentials.stick(credential_entry.id)
         return usage, nil
       end
       last_issue = issue
@@ -1780,6 +1889,41 @@ llm_router.register("qwen-web", {
       llm_router.log("info", "container not ready at initialization", { reason = fault.reason, error = fault.message })
     end
   end,
+
+  jobs = {
+    -- Deletes expired reused chats so the account sidebar stays clean.
+    cleanup_chats = {
+      interval_seconds = 300,
+      timeout_ms = 60000,
+      run = function()
+        local active = llm_router.storage.get(CHAT_SESSION_SCOPE, CHAT_SESSION_INDEX_KEY)
+        if type(active) ~= "table" then return true end
+        local now = os.time()
+        local changed = false
+        local accounts_by_id = {}
+        for _, credential_entry in ipairs(llm_router.credentials.list()) do
+          local account = account_of(credential_entry.data)
+          if account ~= nil then accounts_by_id[credential_entry.id] = account end
+        end
+        for session_id, entry in pairs(active) do
+          if type(entry) == "table" and type(entry.expires_at) == "number" and entry.expires_at <= now then
+            local account = accounts_by_id[entry.credential_id]
+            if account ~= nil and type(entry.chat_id) == "string" and entry.chat_id ~= "" then
+              local token = access_token(account, false)
+              if token ~= nil then delete_chat(account, token, entry.chat_id) end
+            end
+            active[session_id] = nil
+            llm_router.storage.delete(CHAT_SESSION_SCOPE, session_id)
+            changed = true
+          end
+        end
+        if changed then
+          llm_router.storage.set(CHAT_SESSION_SCOPE, CHAT_SESSION_INDEX_KEY, active, { ttl = CHAT_SESSION_TTL_SECONDS * 2 })
+        end
+        return true
+      end,
+    },
+  },
 
   validate_credentials = function(data)
     local account = account_of(data)

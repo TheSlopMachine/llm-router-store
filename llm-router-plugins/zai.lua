@@ -1,7 +1,7 @@
 --- @plugin Z.ai
 --- @author TheSlopMachine
---- @version 1.0.1
---- @plugin_api 2.0.0
+--- @version 1.1.0
+--- @plugin_api 2.4.0
 --- @description (beta) Z.ai (Zhipu GLM, international platform): chat, thinking switch, tools, vision; GLM Flash models are free
 --- @allow_host api.z.ai
 
@@ -243,7 +243,10 @@ local function attempt(client, model_name, send)
     local action, value = nil, nil
     for _ = 1, MAX_EXIT_ATTEMPTS do
       action, value = send(cred, key)
-      if action == "ok" then return value end
+      if action == "ok" then
+        llm_router.credentials.stick(cred.id)
+        return value
+      end
       if action == "stop" then return nil, value end
       last_err = value
       if action == "cred" then break end
@@ -569,10 +572,14 @@ llm_router.register("zai", {
     local body = json.encode(payload)
     local client = llm_router.http_client({ timeout_ms = 300000 })
     local resp, err = attempt(client, request.model_name, function(cred, key)
+      local headers = bearer(key, "application/json")
+      if type(request.session_id) == "string" and request.session_id ~= "" then
+        headers["x-session-id"] = request.session_id
+      end
       local r, e = client:request({
         method = "POST",
         url = BASE_URL .. "/chat/completions",
-        headers = bearer(key, "application/json"),
+        headers = headers,
         body = body,
       })
       return classify(ctx, cred, request.model_name, r, e)
@@ -605,10 +612,14 @@ llm_router.register("zai", {
     local emitted = false
     local _, err = attempt(client, request.model_name, function(cred, key)
       local action, value = nil, nil
+      local headers = bearer(key, "application/json")
+      if type(request.session_id) == "string" and request.session_id ~= "" then
+        headers["x-session-id"] = request.session_id
+      end
       local _, stream_err = client:stream({
         method = "POST",
         url = BASE_URL .. "/chat/completions",
-        headers = bearer(key, "application/json"),
+        headers = headers,
         body = body,
         on_response = function(r)
           if r.status == 200 then return nil end

@@ -1,7 +1,7 @@
 --- @plugin Codex
 --- @author TheSlopMachine
---- @version 1.0.0
---- @plugin_api 2.0.0
+--- @version 1.1.0
+--- @plugin_api 2.4.0
 --- @description OpenAI models with your own ChatGPT plan. The official Codex runs in a container.
 --- @license MIT
 --- @allow_host chatgpt.com
@@ -313,14 +313,35 @@ local function bridge_body(request, stream, credentials)
   })
 end
 
+-- Pins the first Codex credential that did not fail in this bridge call.
+local function stick_bridge_winner(failures, credentials)
+  local failed = {}
+  if type(failures) == "table" then
+    for _, failure in ipairs(failures) do
+      if type(failure.account) == "string" then failed[failure.account] = true end
+    end
+  end
+  for _, credential_entry in ipairs(credentials) do
+    local slot = credential_entry.data and credential_entry.data.account
+    if type(slot) == "string" and not failed[slot] then
+      llm_router.credentials.stick(credential_entry.id)
+      return
+    end
+  end
+end
+
 -- One chat completion through the bridge. Returns the response, or the
 -- failure and whether another credential group may answer.
 local function bridge_complete(ctx, request, credentials)
   local decoded, status, fault = bridge_call("POST", "/v1/chat/completions", bridge_body(request, false, credentials), STREAM_TIMEOUT_MS)
   if fault ~= nil then return nil, fault, true end
   apply_failures(ctx, request, decoded.account_failures, credentials)
+  local failures = decoded.account_failures
   decoded.account_failures = nil
-  if status == 200 then return decoded, nil, false end
+  if status == 200 then
+    stick_bridge_winner(failures, credentials)
+    return decoded, nil, false
+  end
   local failure = bridge_failure(decoded, status)
   return nil, router_error(failure), FALL_THROUGH[failure.code or ""] == true
 end
@@ -366,6 +387,7 @@ local function bridge_stream(ctx, request, credentials, emit)
     return router_error(failure), not started and FALL_THROUGH[failure.code or ""] == true
   end
   if fault ~= nil then return fault, not started end
+  stick_bridge_winner(failures, credentials)
   return nil, false
 end
 

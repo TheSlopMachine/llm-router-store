@@ -1,7 +1,7 @@
 --- @plugin Cerebras
 --- @author TheSlopMachine
---- @version 2.0.0
---- @plugin_api 2.0.0
+--- @version 2.1.0
+--- @plugin_api 2.4.0
 --- @description Cerebras Inference: fast chat, reasoning, tools, structured outputs, vision
 --- @allow_host api.cerebras.ai
 
@@ -215,7 +215,10 @@ local function attempt(client, model_name, send)
     local action, value = nil, nil
     for _ = 1, MAX_EXIT_ATTEMPTS do
       action, value = send(cred, key)
-      if action == "ok" then return value end
+      if action == "ok" then
+        llm_router.credentials.stick(cred.id)
+        return value
+      end
       if action == "stop" then return nil, value end
       last_err = value
       if action == "cred" then break end
@@ -343,6 +346,9 @@ local function build_payload(request, stream)
   if payload.max_completion_tokens == nil then payload.max_completion_tokens = request.max_tokens end
   if payload.seed == nil then payload.seed = request.random_seed end
   if not stream then payload.stream_options = nil end
+  if payload.prompt_cache_key == nil and type(request.session_id) == "string" and request.session_id ~= "" then
+    payload.prompt_cache_key = request.session_id
+  end
   payload.reasoning_effort = effort
   return payload, nil
 end

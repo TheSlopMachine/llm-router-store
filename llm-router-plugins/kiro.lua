@@ -1,7 +1,7 @@
 --- @plugin Kiro AI
 --- @author TheSlopMachine
---- @version 6.1.1
---- @plugin_api 2.0.0
+--- @version 6.2.0
+--- @plugin_api 2.4.0
 --- @description AWS Kiro models via device login (OAuth2 with proactive refresh)
 --- @allow_host codewhisperer.us-east-1.amazonaws.com
 --- @allow_host oidc.us-east-1.amazonaws.com
@@ -772,9 +772,13 @@ local function build_payload(request, model, thinking, effort)
       .. current.content
   end
   current.origin = "AI_EDITOR"
+  local active_conversation_id = request.session_id
+  if type(active_conversation_id) ~= "string" or active_conversation_id == "" then
+    active_conversation_id = conversation_id(history, current.content)
+  end
   local state = {
     chatTriggerType = "MANUAL",
-    conversationId = conversation_id(history, current.content),
+    conversationId = active_conversation_id,
     currentMessage = { userInputMessage = current },
   }
   if #history > 0 then state.history = history end
@@ -1661,7 +1665,10 @@ llm_router.register("kiro", {
         elseif resp.status == 200 then
           local completion
           completion, action, terr = assemble_completion(ctx, resp.body, thinking, request.model, cred.id)
-          if completion then return completion end
+          if completion then
+            llm_router.credentials.stick(cred.id)
+            return completion
+          end
           if terr == EMPTY_RESPONSE_ERROR then
             empty_attempts = empty_attempts + 1
             if empty_attempts >= MAX_EMPTY_ATTEMPTS then return nil, terr end
@@ -1758,6 +1765,7 @@ llm_router.register("kiro", {
               choices = { { index = 0, delta = {}, finish_reason = finish } },
             }
             if state.usage then last.usage = state.usage end
+            llm_router.credentials.stick(cred.id)
             emit(last)
             return
           end

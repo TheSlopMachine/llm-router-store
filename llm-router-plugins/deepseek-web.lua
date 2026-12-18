@@ -1,7 +1,7 @@
 --- @plugin DeepSeek Web
 --- @author TheSlopMachine
---- @version 1.0.0
---- @plugin_api 2.0.0
+--- @version 1.1.0
+--- @plugin_api 2.4.0
 --- @description DeepSeek web chat through ds-web-server in a Docker container: thinking, streaming, tools, files, web search
 --- @license MIT
 --- @allow_host chat.deepseek.com
@@ -358,6 +358,7 @@ local function each_credential(ctx, attempt)
       end
       if outcome == nil then
         if head ~= nil then return nil, upstream_error(head.status, head.body, head.headers["retry-after"]) end
+        if fault == nil then llm_router.credentials.stick(credential_entry.id) end
         return result, fault
       end
       if outcome == "park" then

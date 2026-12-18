@@ -1,7 +1,7 @@
 --- @plugin Alibaba Model Studio
 --- @author TheSlopMachine
---- @version 1.0.0
---- @plugin_api 2.0.0
+--- @version 1.1.0
+--- @plugin_api 2.4.0
 --- @description (beta) Alibaba Cloud Model Studio (DashScope, OpenAI-compatible mode): Qwen, DeepSeek, GLM and Kimi chat with thinking control, tools, image input, embeddings
 --- @allow_host dashscope-intl.aliyuncs.com
 --- @allow_host dashscope.aliyuncs.com
@@ -289,7 +289,10 @@ local function attempt(client, model_name, send)
     local action, value = nil, nil
     for _ = 1, MAX_EXIT_ATTEMPTS do
       action, value = send(cred, key)
-      if action == "ok" then return value end
+      if action == "ok" then
+        llm_router.credentials.stick(cred.id)
+        return value
+      end
       if action == "stop" then return nil, value end
       last_err = value
       if action == "cred" then break end
@@ -470,6 +473,61 @@ local PASS_FIELDS = {
 }
 local MESSAGE_FIELDS = { "role", "content", "name", "tool_calls", "tool_call_id" }
 
+local function has_cache_control(messages)
+  for _, message in ipairs(messages or {}) do
+    if type(message.content) == "table" then
+      for _, part in ipairs(message.content) do
+        if type(part) == "table" and part.cache_control ~= nil then return true end
+      end
+    end
+  end
+  return false
+end
+
+local function mark_cache_breakpoint(message)
+  if type(message.content) == "string" and message.content ~= "" then
+    message.content = {
+      { type = "text", text = message.content, cache_control = { type = "ephemeral" } },
+    }
+    return true
+  end
+  if type(message.content) == "table" and #message.content > 0 then
+    local last = message.content[#message.content]
+    if type(last) == "table" and (last.type == "text" or last.type == nil) then
+      local copy = {}
+      for k, v in pairs(last) do copy[k] = v end
+      copy.cache_control = { type = "ephemeral" }
+      local parts = {}
+      for i = 1, #message.content do parts[i] = message.content[i] end
+      parts[#parts] = copy
+      message.content = parts
+      return true
+    end
+  end
+  return false
+end
+
+-- DashScope explicit caching pins prefixes via ephemeral content-block markers
+-- (up to 4 breakpoints). Mark the leading system turn and the last message
+-- prior to the newest user/tool turn when the client sent no markers.
+local function inject_cache_controls(messages)
+  if has_cache_control(messages) or #messages < 2 then return messages end
+  local last_assistant_index = nil
+  for i = #messages, 1, -1 do
+    if messages[i].role == "assistant" then
+      last_assistant_index = i
+      break
+    end
+  end
+  if messages[1].role == "system" or messages[1].role == "developer" then
+    mark_cache_breakpoint(messages[1])
+  end
+  if last_assistant_index ~= nil and last_assistant_index > 1 then
+    mark_cache_breakpoint(messages[last_assistant_index])
+  end
+  return messages
+end
+
 local function build_messages(messages)
   local out = {}
   for i, m in ipairs(messages or {}) do
@@ -484,7 +542,7 @@ local function build_messages(messages)
     end
     out[i] = msg
   end
-  return out
+  return inject_cache_controls(out)
 end
 
 -- (payload, error)
