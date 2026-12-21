@@ -1,98 +1,51 @@
---- @plugin Spys Proxy List
---- @author TheSlopMachine
---- @version 2.0.0
---- @plugin_api 2.0.0
---- @description Free proxy list from spys.me (proxy.txt http/https, socks.txt socks5)
---- @allow_host spys.me
+-- Free proxy list from spys.me (proxy.txt: http and https, socks.txt: socks5).
+local plugin = require("plugin")
+local errors = require("errors")
 
-local FEEDS = {
-  { url = "https://spys.me/proxy.txt", kind = "http", scope = "spys_proxy" },
-  { url = "https://spys.me/socks.txt", kind = "socks5", scope = "spys_socks" },
+plugin.manifest {
+  id = "theslopmachine/spys-proxy-list",
+  name = "Spys Proxy List",
+  version = "3.0.0",
+  api = "3.0",
+  description = "Free proxy list from spys.me (proxy.txt http/https, socks.txt socks5)",
+  hosts = { "spys.me" },
 }
 
--- Unconditional full fetch once per interval. Validators persist durably,
--- so an emptied pool would otherwise 304 forever without reseeding.
-local FULL_FETCH_TTL = 7 * 24 * 3600
+local FEEDS = {
+  { scheme = "http", url = "https://spys.me/proxy.txt" },
+  { scheme = "socks5", url = "https://spys.me/socks.txt" },
+}
 
-llm_router.register_proxy_source("spys", {
-  fetch_proxies = function()
-    local client = llm_router.http_client({ timeout_ms = 30000 })
-    local out = {}
-    local first_err = nil
-    for _, feed in ipairs(FEEDS) do
-      local headers = {}
-      -- Absent marker skips validators once, forcing a full list fetch.
-      if llm_router.storage.get(feed.scope, "conditional_fetch") ~= nil then
-        local etag = llm_router.storage.get(feed.scope, "etag")
-        local last_modified = llm_router.storage.get(feed.scope, "last_modified")
-        if type(etag) == "string" then headers["If-None-Match"] = etag end
-        if type(last_modified) == "string" then headers["If-Modified-Since"] = last_modified end
-      end
-
-      local resp, err = client:request({ method = "GET", url = feed.url, headers = headers })
-      if err then
-        llm_router.log("warn", "feed request fails", { feed = feed.kind, reason = tostring(err.message or err) })
-        if first_err == nil then first_err = err end
-      elseif resp.status == 304 then
-        llm_router.storage.set(feed.scope, "conditional_fetch", true, { ttl = FULL_FETCH_TTL })
-        local response_headers = resp.headers or {}
-        if type(response_headers.etag) == "string" then
-          llm_router.storage.set(feed.scope, "etag", response_headers.etag)
-        end
-        if type(response_headers["last-modified"]) == "string" then
-          llm_router.storage.set(feed.scope, "last_modified", response_headers["last-modified"])
-        end
-      elseif resp.status ~= 200 then
-        llm_router.log("warn", "feed rejected", { feed = feed.kind, status = resp.status })
-        if first_err == nil then
-          first_err = { message = "spys list: status " .. resp.status, code = "server_error", status = resp.status }
-        end
+plugin.proxy_source("spys", {
+  every = "1h",
+  fetch = function(ctx)
+    local requests = {}
+    for index, feed in ipairs(FEEDS) do
+      requests[index] = { method = "GET", url = feed.url, options = { timeout = "30s" } }
+    end
+    local rows = {}
+    for index, response in ipairs(ctx.http:all(requests)) do
+      local feed = FEEDS[index]
+      if errors.is(response, "transport") then
+        ctx.log:warn("feed request fails", { endpoint = feed.scheme, reason = response.reason })
+      elseif not response.ok then
+        ctx.log:warn("feed rejected", { endpoint = feed.scheme, status = response.status })
       else
-        llm_router.storage.set(feed.scope, "conditional_fetch", true, { ttl = FULL_FETCH_TTL })
-        local response_headers = resp.headers or {}
-        if type(response_headers.etag) == "string" then
-          llm_router.storage.set(feed.scope, "etag", response_headers.etag)
-        else
-          llm_router.storage.delete(feed.scope, "etag")
-        end
-        if type(response_headers["last-modified"]) == "string" then
-          llm_router.storage.set(feed.scope, "last_modified", response_headers["last-modified"])
-        else
-          llm_router.storage.delete(feed.scope, "last_modified")
-        end
-        local body = resp.body
-        if type(body) ~= "string" or body == "" then
-          llm_router.log("warn", "empty body", { feed = feed.kind })
-          if first_err == nil then
-            first_err = { message = "spys list: empty body", code = "server_error", status = 502 }
-          end
-        else
-          for raw in (body .. "\n"):gmatch("([^\n]*)\n") do
-            local line = (raw:gsub("\r", ""))
-            line = line:match("^%s*(.-)%s*$") or ""
-            -- Lines look like "77.37.209.86:1081 RU-H -": address, info,
-            -- gap flag. No end anchor: the trailing gap flag follows info.
-            local host, port, info = line:match("^([^%s:]+):(%d+)%s+(%S+)")
-            port = tonumber(port)
-            if type(host) == "string" and host ~= "" and type(port) == "number" and port >= 1 and port <= 65535 and type(info) == "string" then
-              local country, flags = info:match("^([A-Z][A-Z])%-(.*)$")
-              if type(country) == "string" then
-                local protocol = feed.kind
-                if feed.kind == "http" and type(flags) == "string" and flags:find("S", 1, true) then
-                  protocol = "https"
-                end
-                table.insert(out, { protocol = protocol, host = host, port = port, country = country })
-              end
+        for line in response:lines() do
+          -- Lines look like "77.37.209.86:1081 RU-H -": address, then the
+          -- country and flags. An S flag on the http list means https.
+          local address, country, flags = line:match("^%s*([^%s:]+:%d+)%s+([A-Z][A-Z])%-(%S*)")
+          if address then
+            local scheme = feed.scheme
+            if scheme == "http" and flags:find("S", 1, true) then
+              scheme = "https"
             end
+            rows[#rows + 1] = { url = scheme .. "://" .. address, country = country }
           end
         end
       end
     end
-    if #out == 0 then
-      if first_err ~= nil then return nil, first_err end
-      return nil
-    end
-    llm_router.log("debug", "list served", { count = #out })
-    return out
+    ctx.log:debug("list served", { count = #rows })
+    return rows
   end,
 })

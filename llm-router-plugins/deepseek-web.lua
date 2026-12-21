@@ -1,50 +1,100 @@
---- @plugin DeepSeek Web
---- @author TheSlopMachine
---- @version 1.1.0
---- @plugin_api 2.4.0
---- @description DeepSeek web chat through ds-web-server in a Docker container: thinking, streaming, tools, files, web search
---- @license MIT
---- @allow_host chat.deepseek.com
---- @allow_host fe-static.deepseek.com
---- @allow_host hif-leim.deepseek.com
---- @allow_host hif-dliq.deepseek.com
---- @require_api docker
---- @docker.image ghcr.io/theslopmachine/ds-free-api:v0.6.0@sha256:ec6a23a4e50961e1eb929efefa68d9facb05a286926c4bdbd2aa2393dccb8887
---- @docker.memory_limit_mb 512
---- @docker.cpu_limit 1
---- @docker.container_limit 1
-
+-- DeepSeek web chat through ds-web-server in a Docker container: thinking,
+-- streaming, tools, files, web search.
+--
 -- ds-web-server (github.com/TheSlopMachine/ds-web-server, a ds-free-api
 -- fork) serves the DeepSeek web chat as an OpenAI API. One container holds
 -- every DeepSeek account of the provider. The router owns the accounts:
--- they are its credentials. The sync job pushes them into the container
--- account pool, and each request names its account in X-DS-Account, so a
--- failure parks or disables exactly that credential.
+-- they are its credentials. A job pushes them into the container account
+-- pool, and each request names its account in X-DS-Account, so a failure
+-- parks or rejects exactly that credential.
+local plugin = require("plugin")
+local ui = require("ui")
+local errors = require("errors")
+local json = require("json")
+local crypto = require("crypto")
+local encoding = require("encoding")
+local t = ui.t
 
-local docker = llm_router.docker
+plugin.manifest {
+  id = "theslopmachine/deepseek-web",
+  name = "DeepSeek Web",
+  version = "2.0.0",
+  api = "3.0",
+  description = "DeepSeek web chat through ds-web-server in a Docker container: thinking, streaming, tools, files, web search",
+  license = "MIT",
+  hosts = { "chat.deepseek.com", "fe-static.deepseek.com", "hif-leim.deepseek.com", "hif-dliq.deepseek.com" },
+  icon = "https://www.deepseek.com/favicon.ico",
+  docker = {
+    images = {
+      server = "ghcr.io/theslopmachine/ds-free-api:v0.6.0@sha256:ec6a23a4e50961e1eb929efefa68d9facb05a286926c4bdbd2aa2393dccb8887",
+    },
+    limits = { memory = "512MiB", cpu = 1, containers = 1 },
+  },
+}
 
-local IMAGE = "ghcr.io/theslopmachine/ds-free-api:v0.6.0@sha256:ec6a23a4e50961e1eb929efefa68d9facb05a286926c4bdbd2aa2393dccb8887"
-local KEY = "deepseek"
+plugin.locales {
+  en = {
+    ["deepseek.sign_in"] = "Sign in",
+    ["deepseek.sign_in.subtitle"] = "The router stores the account and keeps the container in sync.",
+    ["deepseek.sign_in.step_browser"] = "1. Sign in at chat.deepseek.com in Chrome, Edge or Firefox. Use a separate browser profile for each account.",
+    ["deepseek.sign_in.open"] = "Open DeepSeek",
+    ["deepseek.sign_in.step_console"] = "2. On that page press F12, open Console and run this command. It copies the device ID. If the console blocks pasting, type allow pasting first.",
+    ["deepseek.sign_in.submit"] = "Sign in",
+    ["deepseek.field.login"] = "Email or phone",
+    ["deepseek.field.area_code"] = "Area code",
+    ["deepseek.field.password"] = "Password",
+    ["deepseek.field.device_id"] = "Device ID",
+    ["deepseek.error.missing_fields"] = "Enter the email or phone, the password and the device ID.",
+    ["deepseek.error.preparing"] = "The ds-web-server image is downloading. Try again in a minute.",
+    ["deepseek.error.container"] = "The ds-web-server container is not ready.",
+    ["deepseek.error.sign_in_failed"] = "DeepSeek rejected the sign-in.",
+    ["deepseek.error.invalid_credentials"] = "Wrong email, phone or password.",
+    ["deepseek.error.device_rejected"] = "DeepSeek rejected the device ID. Copy it again from the browser where you signed in.",
+    ["deepseek.error.muted"] = "DeepSeek muted this account. Try again after the mute ends.",
+    ["deepseek.error.banned"] = "DeepSeek banned this account.",
+    ["deepseek.error.blocked"] = "DeepSeek blocked the sign-in from this network.",
+    ["deepseek.error.unavailable"] = "DeepSeek did not answer. Try again.",
+  },
+  ru = {
+    ["deepseek.sign_in"] = "Вход",
+    ["deepseek.sign_in.subtitle"] = "Роутер хранит аккаунт и синхронизирует его с контейнером.",
+    ["deepseek.sign_in.step_browser"] = "1. Войдите на chat.deepseek.com в Chrome, Edge или Firefox. Для каждого аккаунта используйте отдельный профиль браузера.",
+    ["deepseek.sign_in.open"] = "Открыть DeepSeek",
+    ["deepseek.sign_in.step_console"] = "2. На этой странице нажмите F12, откройте Console и выполните команду. Она копирует ID устройства. Если консоль запрещает вставку, сначала введите allow pasting.",
+    ["deepseek.sign_in.submit"] = "Войти",
+    ["deepseek.field.login"] = "Email или телефон",
+    ["deepseek.field.area_code"] = "Код страны",
+    ["deepseek.field.password"] = "Пароль",
+    ["deepseek.field.device_id"] = "ID устройства",
+    ["deepseek.error.missing_fields"] = "Введите email или телефон, пароль и ID устройства.",
+    ["deepseek.error.preparing"] = "Образ ds-web-server загружается. Повторите через минуту.",
+    ["deepseek.error.container"] = "Контейнер ds-web-server не готов.",
+    ["deepseek.error.sign_in_failed"] = "DeepSeek отклонил вход.",
+    ["deepseek.error.invalid_credentials"] = "Неверный email, телефон или пароль.",
+    ["deepseek.error.device_rejected"] = "DeepSeek отклонил ID устройства. Скопируйте его заново в браузере, где вы вошли.",
+    ["deepseek.error.muted"] = "DeepSeek ограничил этот аккаунт. Повторите после окончания ограничения.",
+    ["deepseek.error.banned"] = "DeepSeek заблокировал этот аккаунт.",
+    ["deepseek.error.blocked"] = "DeepSeek заблокировал вход из этой сети.",
+    ["deepseek.error.unavailable"] = "DeepSeek не ответил. Повторите попытку.",
+  },
+}
+
 local PORT = 22217
 local CONFIG_PATH = "/app/config/config.toml"
 local SEARCH_SUFFIX = "-search"
 local SIGN_IN_URL = "https://chat.deepseek.com/sign_in"
 local DEVICE_ID_COMMAND = "copy(SMSdk.getDeviceId())"
 local DEFAULT_AREA_CODE = "+86"
-local STATE_SCOPE = "container"
 local ACCOUNT_FIELDS = { "email", "mobile", "area_code", "password", "device_id" }
 -- Parking time when the container gives no Retry-After.
 local DEFAULT_PARK_SECONDS = 60
--- A dead account (wrong password, ban) waits this long when the provider
--- does not allow disabling credentials.
-local DEAD_PARK_SECONDS = 3600
 -- The router parks for at most 90 days; a mute can last longer.
 local MAX_PARK_SECONDS = 90 * 24 * 3600
 
 -- The Android app identity: from a European address the CloudFront WAF
 -- challenges the web identity at sign-in and lets the app identity through.
--- Container traffic routes through the router's transparent proxy. Search runs
--- only on request.
+-- Container traffic routes through the router's egress. Search runs only on
+-- request.
 local CORE_SETTINGS = {
   { "emulation", "okhttp4_12" },
   { "user_agent", "DeepSeek/2.5.0 Android/35" },
@@ -53,178 +103,174 @@ local CORE_SETTINGS = {
   { "default_search_enabled", false },
 }
 
--- ── Container ──
+-- ---------------------------------------------------------------------------
+-- Container
+-- ---------------------------------------------------------------------------
 
-local function state_secrets()
-  local stored = llm_router.storage.get(STATE_SCOPE, "secrets") or {}
-  if stored.api_key == nil or stored.admin_token == nil then
-    stored = {
-      api_key = stored.api_key or ("sk-" .. llm_router.random_hex(24)),
-      admin_token = llm_router.random_hex(32),
-    }
-    llm_router.storage.set(STATE_SCOPE, "secrets", stored)
+-- The container's API key and admin token, made once per plugin.
+local function complete_secrets(stored)
+  return type(stored) == "table" and stored.api_key ~= nil and stored.admin_token ~= nil
+end
+
+local function secrets(ctx)
+  local store = ctx.storage("container")
+  local stored = store:get("secrets")
+  if complete_secrets(stored) then
+    return stored
   end
-  return stored
+  store:update("secrets", function(current)
+    if complete_secrets(current) then
+      return current
+    end
+    return { api_key = "sk-" .. crypto.random(24, "hex"), admin_token = crypto.random(32, "hex") }
+  end)
+  return store:get("secrets")
 end
 
 local function toml_value(value)
-  if type(value) == "boolean" then return tostring(value) end
+  if type(value) == "boolean" then
+    return tostring(value)
+  end
   return "\"" .. value .. "\""
 end
 
-local function config_toml(secrets)
+local function config_toml(keys)
   local lines = {
-    "[server]", "host = \"0.0.0.0\"", "port = " .. PORT, "",
-    "[[api_keys]]", "key = \"" .. secrets.api_key .. "\"", "description = \"llm-router\"", "",
-    "[admin]", "api_token = \"" .. secrets.admin_token .. "\"", "",
+    "[server]",
+    "host = \"0.0.0.0\"",
+    "port = " .. PORT,
+    "",
+    "[[api_keys]]",
+    "key = \"" .. keys.api_key .. "\"",
+    "description = \"llm-router\"",
+    "",
+    "[admin]",
+    "api_token = \"" .. keys.admin_token .. "\"",
+    "",
     "[ds_core]",
   }
   for _, setting in ipairs(CORE_SETTINGS) do
-    table.insert(lines, setting[1] .. " = " .. toml_value(setting[2]))
+    lines[#lines + 1] = setting[1] .. " = " .. toml_value(setting[2])
   end
   return table.concat(lines, "\n") .. "\n"
 end
 
-local function container_spec()
-  return {
-    image = IMAGE,
+local function server(ctx)
+  return ctx.docker:container("deepseek", {
+    image = "server",
     ports = { PORT },
-    files = { [CONFIG_PATH] = config_toml(state_secrets()) },
+    files = { [CONFIG_PATH] = config_toml(secrets(ctx)) },
     restart = "on_failure",
     -- The port opens before the server answers. "-Y off": the health probe
     -- hits loopback directly.
     health = {
       command = { "wget", "-q", "-Y", "off", "-O", "/dev/null", "http://127.0.0.1:" .. PORT .. "/health" },
-      interval_seconds = 2,
-      timeout_seconds = 2,
-      start_period_seconds = 2,
+      interval = "2s",
+      timeout = "2s",
+      start_period = "2s",
       retries = 15,
     },
-  }
+  })
 end
 
-local function stopped(fault)
-  return fault ~= nil and fault.docker and (fault.reason == "not_running" or fault.reason == "not_found")
-end
-
--- Creates, starts and waits for the container. Every step is idempotent.
-local function ensure_running(timeout_ms)
-  local status, fault = docker.ensure(KEY, container_spec())
-  if fault ~= nil then return fault end
-  if status.state == "preparing" then
-    return {
-      message = "the ds-web-server image is downloading, try again in a minute",
-      code = "server_error", status = 503, docker = true, reason = "preparing",
-    }
+-- One request to the container. A stopped container starts once and the
+-- request repeats.
+local function container_request(ctx, method, path, options)
+  local container = server(ctx)
+  local response, failure = errors.try(function()
+    return container:http(PORT):request(method, path, options)
+  end)
+  if failure then
+    if not (errors.is(failure, "docker") and (failure.reason == "not_running" or failure.reason == "not_found")) then
+      error(failure)
+    end
+    container:up { port = PORT, timeout = "60s" }
+    response = container:http(PORT):request(method, path, options)
   end
-  if status.state ~= "running" then
-    local _, start_fault = docker.start(KEY)
-    if start_fault ~= nil then return start_fault end
-  end
-  local _, wait_fault = docker.wait(KEY, { port = PORT, timeout_ms = timeout_ms or 60000 })
-  return wait_fault
-end
-
-local function container_request(arguments, timeout_ms)
-  local client = docker.open_http(KEY, PORT, { timeout_ms = timeout_ms or 120000 })
-  return client:request(arguments)
-end
-
--- Runs one call against the container and starts a stopped container once.
--- A fresh container pool fills on demand: requests sync their account.
-local function with_container(run)
-  local result, fault = run()
-  if not stopped(fault) then return result, fault end
-  local start_fault = ensure_running()
-  if start_fault ~= nil then return nil, start_fault end
-  return run()
+  return response
 end
 
 -- The container answers {"error": "text"} on the admin API and
 -- {"error": {"message", "code"}} on /v1.
 local function decode_error(body)
-  local ok, decoded = pcall(json.decode, body or "")
-  if ok and type(decoded) == "table" then
-    if type(decoded.error) == "table" then return decoded.error.message or "", decoded.error.code end
-    if type(decoded.error) == "string" then return decoded.error, nil end
+  local decoded_ok, decoded = pcall(json.decode, body or "")
+  if decoded_ok and type(decoded) == "table" then
+    if type(decoded.error) == "table" then
+      return decoded.error.message or "", decoded.error.code
+    end
+    if type(decoded.error) == "string" then
+      return decoded.error, nil
+    end
   end
   return string.sub(body or "", 1, 1000), nil
 end
 
--- ── Accounts ──
+-- ---------------------------------------------------------------------------
+-- Accounts
+-- ---------------------------------------------------------------------------
 
 local function account_of(data)
   local account = {}
-  for _, field in ipairs(ACCOUNT_FIELDS) do account[field] = (data or {})[field] or "" end
+  for _, field in ipairs(ACCOUNT_FIELDS) do
+    account[field] = (data or {})[field] or ""
+  end
   return account
 end
 
 local function account_id(account)
-  if account.email ~= "" then return account.email end
+  if account.email ~= "" then
+    return account.email
+  end
   return account.mobile
 end
 
-local function path_escape(value)
-  return (string.gsub(value, "[^%w%-%._~@]", function(c) return string.format("%%%02X", string.byte(c)) end))
-end
-
-local function admin_call(method, path, body, timeout_ms)
-  local arguments = {
-    method = method, url = path,
-    headers = { authorization = "Bearer " .. state_secrets().admin_token },
-  }
-  if body ~= nil then
-    arguments.headers["content-type"] = "application/json"
-    arguments.body = body
-  end
-  local response, fault = with_container(function() return container_request(arguments, timeout_ms or 30000) end)
-  if fault ~= nil then return nil, fault end
+local function admin_call(ctx, method, path, body, timeout)
+  local response = container_request(ctx, method, path, {
+    bearer = secrets(ctx).admin_token,
+    json = body,
+    timeout = timeout or "30s",
+  })
   if response.status ~= 200 then
-    local message = decode_error(response.body)
-    return nil, {
-      message = "ds-web-server " .. method .. " " .. path .. " answered " .. tostring(response.status) .. ": " .. message,
-      code = "server_error", status = 502,
-    }
+    error(
+      errors.upstream(
+        "ds-web-server " .. method .. " " .. path .. " answered " .. tostring(response.status) .. ": " .. decode_error(response.body)
+      )
+    )
   end
-  return json.decode(response.body), nil
+  return response:json()
 end
 
 -- Makes the container pool hold exactly these accounts. Unchanged accounts
 -- keep their session; new and changed ones sign in before the call returns.
-local function replace_accounts(accounts)
-  local body = '{"accounts":[]}'
-  if #accounts > 0 then body = json.encode({ accounts = accounts }) end
-  return admin_call("PUT", "/admin/api/accounts", body, 900000)
+local function replace_accounts(ctx, accounts)
+  return admin_call(ctx, "PUT", "/admin/api/accounts", { accounts = json.array(accounts) }, "15m")
 end
 
 -- Adds or updates one account and returns its pool status.
-local function put_account(account)
-  return admin_call("PUT", "/admin/api/accounts/" .. path_escape(account_id(account)), json.encode(account), 300000)
+local function put_account(ctx, account)
+  return admin_call(ctx, "PUT", "/admin/api/accounts/" .. encoding.url.encode(account_id(account)), account, "5m")
 end
 
-local function delete_account(id)
-  return admin_call("DELETE", "/admin/api/accounts/" .. path_escape(id))
+local function delete_account(ctx, id)
+  return admin_call(ctx, "DELETE", "/admin/api/accounts/" .. encoding.url.encode(id))
 end
 
-local function account_status(id)
-  local listing, fault = admin_call("GET", "/admin/api/accounts")
-  if fault ~= nil then return nil, fault end
-  for _, entry in ipairs(listing.accounts or {}) do
-    if entry.id == id then return entry, nil end
+local function account_status(ctx, id)
+  for _, entry in ipairs(admin_call(ctx, "GET", "/admin/api/accounts").accounts or {}) do
+    if entry.id == id then
+      return entry
+    end
   end
-  return nil, nil
+  return nil
 end
 
-local function accounts_of(credential_entries)
-  local accounts = {}
-  for _, credential_entry in ipairs(credential_entries) do
-    local account = account_of(credential_entry.data)
-    if account_id(account) ~= "" then table.insert(accounts, account) end
-  end
-  return accounts
+local function signed_in(status)
+  return status.state == "idle" or status.state == "busy"
 end
 
--- ── Credential outcomes ──
+-- ---------------------------------------------------------------------------
+-- Chat
+-- ---------------------------------------------------------------------------
 
 -- Error codes of a request pinned with X-DS-Account. "park": transient, the
 -- credential waits Retry-After. "dead": DeepSeek rejects the account itself.
@@ -244,43 +290,18 @@ local ACCOUNT_OUTCOMES = {
   account_invalid_config = "dead",
 }
 
-local function park(credential_entry, seconds, reason, severity)
-  pcall(llm_router.credentials.park, credential_entry.id, seconds, reason)
-  llm_router.log(severity or "info", "credential parked", { cred_id = credential_entry.id, wait = seconds, reason = reason })
-end
-
-local function retire(ctx, credential_entry, reason)
-  local config = ctx.provider_config
-  if type(config) == "table" and config.disable_failed_credentials == true
-    and pcall(llm_router.credentials.disable, credential_entry.id, reason) then
-    llm_router.log("warn", "credential disabled", { cred_id = credential_entry.id, reason = reason })
-    return
-  end
-  park(credential_entry, DEAD_PARK_SECONDS, reason, "warn")
-end
-
--- ── Chat ──
-
-local function api_headers(account)
-  return {
-    ["content-type"] = "application/json",
-    authorization = "Bearer " .. state_secrets().api_key,
-    ["x-ds-account"] = account_id(account),
-  }
-end
-
 -- "<model>-search" is the same model with DeepSeek web search on.
-local function upstream_model(model_name)
-  if #model_name > #SEARCH_SUFFIX and string.sub(model_name, -#SEARCH_SUFFIX) == SEARCH_SUFFIX then
-    return string.sub(model_name, 1, #model_name - #SEARCH_SUFFIX), true
+local function upstream_model(model)
+  if #model > #SEARCH_SUFFIX and model:sub(-#SEARCH_SUFFIX) == SEARCH_SUFFIX then
+    return model:sub(1, #model - #SEARCH_SUFFIX), true
   end
-  return model_name, false
+  return model, false
 end
 
 -- Thinking is on unless reasoning_effort is "none". Every other effort
 -- turns it on: DeepSeek has no effort levels.
-local function chat_payload(request, stream)
-  local model, search = upstream_model(request.model_name)
+local function chat_payload(request)
+  local model, search = upstream_model(request.model)
   local payload = {
     model = model,
     messages = request.messages,
@@ -292,133 +313,110 @@ local function chat_payload(request, stream)
     stop = request.stop,
     response_format = request.response_format,
     reasoning_effort = request.reasoning_effort,
-    stream = stream,
+    stream = request.stream == true,
   }
-  if stream then payload.stream_options = { include_usage = true } end
-  if search then payload.web_search_options = { search_context_size = "high" } end
+  if request.stream then
+    payload.stream_options = { include_usage = true }
+  end
+  if search then
+    payload.web_search_options = { search_context_size = "high" }
+  end
   return payload
 end
 
-local function upstream_error(status, body, retry_after)
-  local text = decode_error(body)
-  local message = "ds-web-server status " .. tostring(status) .. ": " .. text
-  if status == 429 then
-    local result = { message = message, code = "rate_limit", status = 429 }
-    if retry_after ~= nil then result.headers = { ["Retry-After"] = retry_after } end
-    return result
+-- A failure that is not about the account.
+local function request_failure(response, try)
+  local text = decode_error(response.body)
+  local message = "ds-web-server status " .. tostring(response.status) .. ": " .. text
+  if response.status == 429 then
+    return try:fail(errors.rate_limit(message, { retry_after = response:header("retry-after") }))
   end
-  if status == 400 then
+  if response.status == 400 then
     -- ds-web-server names an unknown model with this text.
-    if string.find(text, "不支持的模型", 1, true) ~= nil then
-      return { message = message, code = "not_found", status = 404 }
+    if text:find("不支持的模型", 1, true) ~= nil then
+      return try:fail(errors.model_not_found(message))
     end
-    return { message = message, code = "invalid_request_error", status = 400 }
+    return try:fail(errors.invalid_request(message))
   end
-  return { message = message, code = "upstream_error", status = 502 }
+  return try:fail(errors.upstream(message))
 end
 
--- What to do with a non-200 answer: nil when it is not about the account,
--- otherwise the outcome name from ACCOUNT_OUTCOMES, the code and the wait.
-local function account_outcome(head)
-  local _, code = decode_error(head.body)
-  return ACCOUNT_OUTCOMES[code or ""], code, tonumber(head.headers["retry-after"])
+local function decide(ctx)
+  local synced = {}
+  return function(response, try)
+    local _, code = decode_error(response.body)
+    local outcome = ACCOUNT_OUTCOMES[code or ""]
+    if outcome == nil then
+      return request_failure(response, try)
+    end
+    if outcome == "sync" then
+      -- The container lost the account (a fresh container): add it and send
+      -- again once. Lost again right after the sync, it waits.
+      local status = put_account(ctx, account_of(try.credential.data))
+      if signed_in(status) and not synced[try.credential.id] then
+        synced[try.credential.id] = true
+        return try:retry()
+      end
+      outcome = signed_in(status) and "park" or "dead"
+      code = signed_in(status) and code or ("account_" .. tostring(status.failure and status.failure.kind or "rejected"))
+    end
+    if outcome == "park" then
+      local wait = tonumber(response:header("retry-after")) or DEFAULT_PARK_SECONDS
+      return try:cool(math.min(math.max(wait, 1), MAX_PARK_SECONDS), {
+        reason = code,
+        error = errors.rate_limit("no DeepSeek account accepted the request", { retry_after = wait }),
+      })
+    end
+    return try:reject(code)
+  end
 end
 
--- The same decision for an account that failed to sign in during a sync.
-local function failure_outcome(failure)
-  local code = "account_" .. (failure.kind or "rejected")
-  return ACCOUNT_OUTCOMES[code] or "dead", code, nil
+local function call(ctx, payload, read, timeout)
+  local policy = decide(ctx)
+  return ctx:attempt {
+    -- The container's egress carries every account: one exit per attempt.
+    proxies = 1,
+    policy = { ["4xx"] = policy, ["5xx"] = policy, [400] = policy, [401] = policy, [403] = policy, [404] = policy, [429] = policy, [503] = policy },
+    send = function(try)
+      return container_request(ctx, "POST", "/v1/chat/completions", {
+        bearer = secrets(ctx).api_key,
+        headers = { ["x-ds-account"] = account_id(account_of(try.credential.data)) },
+        json = payload,
+        stream = payload.stream,
+        timeout = timeout or "15m",
+      })
+    end,
+    read = read,
+  }
 end
 
--- Runs one chat call per usable credential until one answers.
---   attempt(credential_entry, account) -> response_head, result, fault
--- response_head is {status, headers, body} for a non-200 answer.
-local function each_credential(ctx, attempt)
-  local tried = 0
-  for _, credential_entry in ipairs(llm_router.credentials.list()) do
-    local account = account_of(credential_entry.data)
-    if account_id(account) ~= "" then
-      tried = tried + 1
-      local head, result, fault = attempt(credential_entry, account)
-      local outcome, code, wait = nil, nil, nil
-      if head ~= nil then outcome, code, wait = account_outcome(head) end
-      if outcome == "sync" then
-        -- The container lost the account (a fresh container): add it and retry.
-        local status, sync_fault = put_account(account)
-        if sync_fault ~= nil then return nil, sync_fault end
-        if status.state == "idle" or status.state == "busy" then
-          head, result, fault = attempt(credential_entry, account)
-          outcome = nil
-          if head ~= nil then outcome, code, wait = account_outcome(head) end
-          -- Lost again right after the sync: wait, do not loop.
-          if outcome == "sync" then outcome = "park" end
-        else
-          outcome, code, wait = failure_outcome(status.failure or {})
+local function chat(ctx, request, reply)
+  call(ctx, chat_payload(request), function(response)
+    if not request.stream then
+      reply:response(response:json())
+      return
+    end
+    for event in response:events("sse") do
+      if event.data == "[DONE]" then
+        break
+      end
+      if event.data ~= "" then
+        local chunk = event:json()
+        if (chunk.choices ~= nil and #chunk.choices > 0) or chunk.usage ~= nil then
+          reply:chunk(chunk)
         end
       end
-      if outcome == nil then
-        if head ~= nil then return nil, upstream_error(head.status, head.body, head.headers["retry-after"]) end
-        if fault == nil then llm_router.credentials.stick(credential_entry.id) end
-        return result, fault
-      end
-      if outcome == "park" then
-        park(credential_entry, math.min(math.max(wait or DEFAULT_PARK_SECONDS, 1), MAX_PARK_SECONDS), code)
-      else
-        retire(ctx, credential_entry, code)
-      end
     end
-  end
-  if tried == 0 then
-    return nil, { message = "no DeepSeek account is signed in", code = "auth_error", status = 401 }
-  end
-  return nil, { message = "no DeepSeek account accepted the request", code = "rate_limit", status = 429 }
-end
-
-local function post_chat(ctx, payload, timeout_ms)
-  return each_credential(ctx, function(_, account)
-    local response, fault = with_container(function()
-      return container_request({
-        method = "POST", url = "/v1/chat/completions", headers = api_headers(account), body = json.encode(payload),
-      }, timeout_ms or 900000)
-    end)
-    if fault ~= nil then return nil, nil, fault end
-    if response.status ~= 200 then return response, nil, nil end
-    return nil, json.decode(response.body), nil
   end)
 end
 
-local function stream_chat(ctx, payload, emit)
-  local body = json.encode(payload)
-  return each_credential(ctx, function(_, account)
-    local rejected = nil
-    local client = docker.open_http(KEY, PORT, { timeout_ms = 900000 })
-    local _, fault = with_container(function()
-      return client:stream({
-        method = "POST", url = "/v1/chat/completions", headers = api_headers(account), body = body,
-        on_response = function(head)
-          if head.status ~= 200 then
-            rejected = head
-            return upstream_error(head.status, head.body, head.headers["retry-after"])
-          end
-        end,
-        on_line = function(line)
-          local data = string.match(line, "^data: (.*)$")
-          if data == nil or data == "[DONE]" then return end
-          local chunk = json.decode(data)
-          if (chunk.choices ~= nil and #chunk.choices > 0) or chunk.usage ~= nil then emit(chunk) end
-        end,
-      })
-    end)
-    if rejected ~= nil then return rejected, nil, nil end
-    return nil, nil, fault
-  end)
-end
-
--- ── Model cards ──
+-- ---------------------------------------------------------------------------
+-- Model cards
+-- ---------------------------------------------------------------------------
 
 local function display_name(model)
-  local kind = string.gsub(model, "^deepseek%-", "")
-  return "DeepSeek " .. string.upper(string.sub(kind, 1, 1)) .. string.sub(kind, 2)
+  local kind = model:gsub("^deepseek%-", "")
+  return "DeepSeek " .. kind:sub(1, 1):upper() .. kind:sub(2)
 end
 
 local function model_card(entry, search)
@@ -427,12 +425,10 @@ local function model_card(entry, search)
     display_name = display_name(entry.id),
     description = "DeepSeek web chat.",
     context_window = entry.context_window,
-    max_tokens = entry.max_tokens,
+    max_output_tokens = entry.max_tokens,
     input_modalities = { "text", "image", "file" },
-    output_modalities = { "text" },
-    capabilities = { "tools", "reasoning" },
-    reasoning = { supported_efforts = { "high", "none" }, default_effort = "high", default_enabled = true },
-    endpoints = { "chat/completions" },
+    parameters = { "tools" },
+    reasoning = { efforts = { "high", "none" }, default_effort = "high", enabled_by_default = true },
   }
   if search then
     card.name = entry.id .. SEARCH_SUFFIX
@@ -442,36 +438,57 @@ local function model_card(entry, search)
   return card
 end
 
--- ── Sign-in wizard ──
+local function list_models(ctx)
+  local response = container_request(ctx, "GET", "/v1/models", { bearer = secrets(ctx).api_key, timeout = "30s" })
+  if not response.ok then
+    error(errors.from_response(response))
+  end
+  local cards = {}
+  -- The list repeats each model under its bare name: keep the deepseek- ids.
+  for _, entry in ipairs(response:json().data or {}) do
+    if entry.id:find("^deepseek%-") ~= nil then
+      cards[#cards + 1] = model_card(entry, false)
+      cards[#cards + 1] = model_card(entry, true)
+    end
+  end
+  return cards
+end
+
+-- ---------------------------------------------------------------------------
+-- Sign-in
+-- ---------------------------------------------------------------------------
 
 local function trim(value)
-  if type(value) ~= "string" then return "" end
-  return (string.gsub(value, "^%s*(.-)%s*$", "%1"))
+  if type(value) ~= "string" then
+    return ""
+  end
+  return (value:match("^%s*(.-)%s*$"))
 end
 
 -- The console prints the ID in quotes. Users paste either form.
 local function clean_device_id(value)
   local text = trim(value)
-  local unquoted = string.match(text, "^[\"'](.*)[\"']$")
-  return unquoted or text
+  return text:match("^[\"'](.*)[\"']$") or text
 end
 
-local function account_from_form(values)
-  local login = trim(values.login)
-  local password = values.password
-  local device_id = clean_device_id(values.device_id)
+local function account_from_form(state)
+  local login = trim(state.login)
+  local password = state.password
+  local device_id = clean_device_id(state.device_id)
   if login == "" or type(password) ~= "string" or password == "" or device_id == "" then
-    return nil, "deepseek.error.missing_fields"
+    return nil
   end
   local account = { email = "", mobile = "", area_code = "", password = password, device_id = device_id }
-  if string.find(login, "@", 1, true) ~= nil then
+  if login:find("@", 1, true) ~= nil then
     account.email = login
   else
-    account.mobile = (string.gsub(login, "[%s%-]", ""))
-    account.area_code = trim(values.area_code)
-    if account.area_code == "" then account.area_code = DEFAULT_AREA_CODE end
+    account.mobile = (login:gsub("[%s%-]", ""))
+    account.area_code = trim(state.area_code)
+    if account.area_code == "" then
+      account.area_code = DEFAULT_AREA_CODE
+    end
   end
-  return account, nil
+  return account
 end
 
 -- Sign-in failure kinds with their own explanation.
@@ -484,237 +501,187 @@ local FAILURE_KEYS = {
   unavailable = "deepseek.error.unavailable",
 }
 
-local function sign_in_page(values, error_key, detail)
-  values = values or {}
-  local nodes = {}
-  if error_key ~= nil then
-    table.insert(nodes, { type = "banner", variant = "error", text = error_key })
-    if detail ~= nil and detail ~= "" then table.insert(nodes, { type = "code", text = detail }) end
-  end
-  table.insert(nodes, {
-    type = "section",
-    title = "deepseek.sign_in.title",
-    subtitle = "deepseek.sign_in.subtitle",
-    content = {
-      { type = "text", text = "deepseek.sign_in.step_browser" },
-      { type = "link", text = "deepseek.sign_in.open", url = SIGN_IN_URL },
-      { type = "text", text = "deepseek.sign_in.step_console" },
-      { type = "code", text = DEVICE_ID_COMMAND },
-      {
-        type = "grid", columns = 2,
-        content = {
-          { type = "input", name = "login", label = "deepseek.field.login", placeholder = "deepseek.field.login_placeholder", value = values.login, required = true },
-          { type = "input", name = "area_code", label = "deepseek.field.area_code", placeholder = DEFAULT_AREA_CODE, value = values.area_code },
-        },
+local sign_in = ui.view("sign_in", {
+  init = function()
+    return { area_code = DEFAULT_AREA_CODE }
+  end,
+
+  render = function(view)
+    local state = view.state
+    return ui.vstack {
+      ui.when(state.problem ~= nil, ui.banner { t(state.problem or "deepseek.error.sign_in_failed"), tint = "danger" }),
+      ui.when(state.detail ~= nil, ui.code { state.detail or "" }),
+      ui.text { t"deepseek.sign_in.subtitle", tint = "neutral" },
+      ui.text(t"deepseek.sign_in.step_browser"),
+      ui.link { t"deepseek.sign_in.open", url = SIGN_IN_URL },
+      ui.text(t"deepseek.sign_in.step_console"),
+      ui.code { DEVICE_ID_COMMAND, copy = true },
+      ui.grid {
+        columns = 2,
+        ui.input { bind = "login", label = t"deepseek.field.login", placeholder = "you@example.com", required = true },
+        ui.input { bind = "area_code", label = t"deepseek.field.area_code", placeholder = DEFAULT_AREA_CODE },
       },
-      { type = "secret", name = "password", label = "deepseek.field.password", value = values.password, required = true },
-      { type = "input", name = "device_id", label = "deepseek.field.device_id", value = values.device_id, required = true },
-      { type = "button", text = "deepseek.sign_in.submit", form_action = "sign_in", variant = "primary" },
-    },
-  })
-  return { render = nodes }
+      ui.secret { bind = "password", label = t"deepseek.field.password", required = true },
+      ui.input { bind = "device_id", label = t"deepseek.field.device_id", required = true },
+      ui.button { t"deepseek.sign_in.submit", style = "primary", on_click = "sign_in", busy = true },
+    }
+  end,
+
+  actions = {
+    sign_in = function(view, ctx)
+      local state = view.state
+      state.problem, state.detail = nil, nil
+      local account = account_from_form(state)
+      if account == nil then
+        state.problem = "deepseek.error.missing_fields"
+        return
+      end
+      local _, failure = errors.try(function()
+        server(ctx):up { port = PORT, timeout = "90s" }
+      end)
+      if failure then
+        state.problem = failure.reason == "preparing" and "deepseek.error.preparing" or "deepseek.error.container"
+        state.detail = failure.reason ~= "preparing" and failure.message or nil
+        return
+      end
+      local status, put_failure = errors.try(put_account, ctx, account)
+      if put_failure then
+        state.problem, state.detail = "deepseek.error.container", put_failure.message
+        return
+      end
+      if signed_in(status) then
+        view:save_credential(account, { label = account_id(account) })
+        return
+      end
+      -- A failed account leaves the pool: the pool holds router credentials only.
+      local _, drop_failure = errors.try(delete_account, ctx, account_id(account))
+      if drop_failure then
+        ctx.log:warn("failed account stays in the pool", { detail = drop_failure.message })
+      end
+      local reason = status.failure or {}
+      ctx.log:warn("account sign-in fails", { reason = reason.kind, detail = reason.message })
+      state.problem = FAILURE_KEYS[reason.kind or ""] or "deepseek.error.sign_in_failed"
+      state.detail = reason.message
+    end,
+  },
+})
+
+-- ---------------------------------------------------------------------------
+-- Tests
+-- ---------------------------------------------------------------------------
+
+local function test_credential(ctx, credential)
+  local account = account_of(credential.data)
+  local status, failure = errors.try(function()
+    return account_status(ctx, account_id(account)) or put_account(ctx, account)
+  end)
+  if failure then
+    return "unknown", failure.message
+  end
+  if signed_in(status) then
+    return "healthy"
+  end
+  local reason = status.failure or {}
+  if status.state == "error" or reason.kind == "unavailable" then
+    return "unknown", "sign-in is being retried: " .. (reason.message or "no detail")
+  end
+  if reason.kind == "muted" then
+    return "limited", "muted: " .. (reason.message or "no detail")
+  end
+  return "unhealthy", (reason.kind or "invalid") .. ": " .. (reason.message or "no detail")
 end
 
--- ── Registration ──
+local function test_model(ctx, model)
+  if model.family ~= "chat" then
+    return "unknown", "no probe for " .. tostring(model.family)
+  end
+  local payload = chat_payload {
+    model = model.name,
+    messages = { { role = "user", content = "hi" } },
+    max_tokens = 8,
+    reasoning_effort = "none",
+  }
+  local body, failure = errors.try(call, ctx, payload, function(response)
+    return response:json()
+  end, "2m")
+  if failure then
+    if errors.is(failure, "rate_limit") then
+      return "limited", failure.message
+    end
+    if errors.is(failure, "model_not_found") or errors.is(failure, "upstream_error") then
+      return "unhealthy", failure.message
+    end
+    return "unknown", failure.message
+  end
+  local message = ((body.choices or {})[1] or {}).message or {}
+  return "healthy", nil, (message.content or ""):sub(1, 60)
+end
 
-llm_router.register("deepseek-web", {
-  icon = "https://www.deepseek.com/favicon.ico",
+-- ---------------------------------------------------------------------------
+-- Provider
+-- ---------------------------------------------------------------------------
 
-  credential_schema = {
-    { type = "input", name = "email", label = "deepseek.field.email" },
-    { type = "input", name = "mobile", label = "deepseek.field.mobile" },
-    { type = "input", name = "area_code", label = "deepseek.field.area_code", placeholder = DEFAULT_AREA_CODE },
-    { type = "secret", name = "password", label = "deepseek.field.password", required = true },
-    { type = "input", name = "device_id", label = "deepseek.field.device_id", required = true },
+plugin.provider("deepseek-web", {
+  credentials = {
+    { id = "sign_in", label = t"deepseek.sign_in", view = sign_in, reauth = true },
+    validate = function(_, data)
+      local account = account_of(data)
+      if account_id(account) == "" then
+        error(errors.invalid_request("set an email or a phone number"))
+      end
+      if account.password == "" then
+        error(errors.invalid_request("set the password", { param = "password" }))
+      end
+      if account.device_id == "" then
+        error(errors.invalid_request("set the device ID", { param = "device_id" }))
+      end
+      return account
+    end,
+    label = function(data)
+      return account_id(account_of(data))
+    end,
+    on_update = function(ctx, credential)
+      put_account(ctx, account_of(credential.data))
+    end,
+    on_delete = function(ctx, credential)
+      delete_account(ctx, account_id(account_of(credential.data)))
+    end,
   },
 
-  validate_credentials = function(data)
-    local account = account_of(data)
-    if account_id(account) == "" then return false, { message = "set an email or a phone number" } end
-    if account.password == "" then return false, { message = "set the password" } end
-    if account.device_id == "" then return false, { message = "set the device ID" } end
-    return true
-  end,
-
-  initialize = function(ctx)
-    local fault = ensure_running(20000)
-    if fault ~= nil then
-      llm_router.log("info", "container not ready at initialization", { reason = fault.reason, error = fault.message })
-    end
-  end,
+  models = list_models,
+  chat = chat,
+  test_credential = test_credential,
+  test_model = test_model,
 
   jobs = {
+    -- Keeps the container running and its pool equal to the credentials.
     sync = {
-      interval_seconds = 60,
-      run_on_startup = true,
-      timeout_ms = 900000,
+      every = "1m",
+      on_start = true,
+      timeout = "15m",
       run = function(ctx)
-        local fault = ensure_running(120000)
-        if fault ~= nil then
-          if fault.reason == "preparing" then return true end
-          return fault
+        local _, failure = errors.try(function()
+          server(ctx):up { port = PORT, timeout = "2m" }
+        end)
+        if failure then
+          if failure.reason == "preparing" then
+            return
+          end
+          error(failure)
         end
-        local accounts = accounts_of(llm_router.credentials.list())
-        local listing, sync_fault = replace_accounts(accounts)
-        if sync_fault ~= nil then return sync_fault end
-        for _, entry in ipairs(listing.accounts or {}) do
-          if entry.failure ~= nil then
-            llm_router.log("warn", "account not signed in", { reason = entry.failure.kind, error = entry.failure.message })
+        local accounts = {}
+        for _, credential in ipairs(ctx.credentials:all()) do
+          local account = account_of(credential.data)
+          if account_id(account) ~= "" then
+            accounts[#accounts + 1] = account
           end
         end
-        return true
+        for _, entry in ipairs(replace_accounts(ctx, accounts).accounts or {}) do
+          if entry.failure ~= nil then
+            ctx.log:warn("account not signed in", { reason = entry.failure.kind, detail = entry.failure.message })
+          end
+        end
       end,
-    },
-  },
-
-  auth_initiate = function(ctx) return sign_in_page() end,
-
-  auth_step = function(ctx, input)
-    local values = input.values or {}
-    if input.action ~= "sign_in" then return sign_in_page(values) end
-    local account, problem = account_from_form(values)
-    if problem ~= nil then return sign_in_page(values, problem) end
-
-    local fault = ensure_running(90000)
-    if fault ~= nil then
-      if fault.reason == "preparing" then return sign_in_page(values, "deepseek.error.preparing") end
-      return sign_in_page(values, "deepseek.error.container", fault.message)
-    end
-    local status, put_fault = put_account(account)
-    if put_fault ~= nil then return sign_in_page(values, "deepseek.error.container", put_fault.message) end
-    if status.state == "idle" or status.state == "busy" then
-      llm_router.log("info", "account signed in", { operation = "auth_step" })
-      return { credentials = account }
-    end
-
-    local failure = status.failure or {}
-    -- A failed account leaves the pool: the pool holds router credentials only.
-    local _, drop_fault = delete_account(account_id(account))
-    if drop_fault ~= nil then
-      llm_router.log("warn", "failed account stays in the pool", { error = drop_fault.message })
-    end
-    llm_router.log("warn", "account sign-in fails", { reason = failure.kind, error = failure.message, operation = "auth_step" })
-    return sign_in_page(values, FAILURE_KEYS[failure.kind or ""] or "deepseek.error.sign_in_failed", failure.message)
-  end,
-
-  check_health = function(ctx, credential)
-    local account = account_of(credential.data)
-    local id = account_id(account)
-    local fault = ensure_running(60000)
-    if fault ~= nil then return { status = "unknown", message = fault.message } end
-    local status, status_fault = account_status(id)
-    if status_fault ~= nil then return { status = "unknown", message = status_fault.message } end
-    if status == nil then
-      status, status_fault = put_account(account)
-      if status_fault ~= nil then return { status = "unknown", message = status_fault.message } end
-    end
-    if status.state == "idle" or status.state == "busy" then return { status = "healthy" } end
-    local failure = status.failure or {}
-    if status.state == "error" or failure.kind == "unavailable" then
-      return { status = "unknown", message = "sign-in is being retried: " .. (failure.message or "no detail") }
-    end
-    if failure.kind == "muted" then return { status = "unknown", message = "muted: " .. (failure.message or "no detail") } end
-    return { status = "unhealthy", message = (failure.kind or "invalid") .. ": " .. (failure.message or "no detail") }
-  end,
-
-  complete = function(ctx, request)
-    return post_chat(ctx, chat_payload(request, false))
-  end,
-
-  complete_stream = function(ctx, request, emit)
-    local _, fault = stream_chat(ctx, chat_payload(request, true), emit)
-    return nil, fault
-  end,
-
-  get_model_infos = function(ctx)
-    local response, fault = with_container(function()
-      return container_request({
-        method = "GET", url = "/v1/models",
-        headers = { authorization = "Bearer " .. state_secrets().api_key },
-      }, 30000)
-    end)
-    if fault ~= nil then return nil, fault end
-    if response.status ~= 200 then return nil, upstream_error(response.status, response.body) end
-    local cards = {}
-    -- The list repeats each model under its bare name: keep the deepseek- ids.
-    for _, entry in ipairs(json.decode(response.body).data or {}) do
-      if string.find(entry.id, "^deepseek%-") ~= nil then
-        table.insert(cards, model_card(entry, false))
-        table.insert(cards, model_card(entry, true))
-      end
-    end
-    return cards, nil
-  end,
-
-  check_model = function(ctx, model_ref)
-    if model_ref.endpoint ~= "chat" and model_ref.endpoint ~= "vision" then
-      return { status = "unknown", message = "endpoint not supported " .. tostring(model_ref.endpoint) }
-    end
-    local result, fault = post_chat(ctx, chat_payload({
-      model_name = model_ref.model_name,
-      messages = { { role = "user", content = "hi" } },
-      max_tokens = 8,
-      reasoning_effort = "none",
-    }, false), 120000)
-    if fault ~= nil then
-      if fault.code == "rate_limit" then return { status = "quota_exceeded", message = fault.message } end
-      if fault.code == "not_found" or fault.code == "upstream_error" then return { status = "unhealthy", message = fault.message } end
-      return { status = "unknown", message = fault.message }
-    end
-    local message = ((result.choices or {})[1] or {}).message or {}
-    return { status = "healthy", response = string.sub(message.content or "", 1, 60) }
-  end,
-
-  locales = {
-    en = {
-      ["deepseek.sign_in.title"] = "Sign In to DeepSeek",
-      ["deepseek.sign_in.subtitle"] = "The router stores the account and keeps the container in sync.",
-      ["deepseek.sign_in.step_browser"] = "1. Sign in at chat.deepseek.com in Chrome, Edge or Firefox. Use a separate browser profile for each account.",
-      ["deepseek.sign_in.open"] = "Open DeepSeek",
-      ["deepseek.sign_in.step_console"] = "2. On that page press F12, open Console and run this command. It copies the device ID. If the console blocks pasting, type allow pasting first.",
-      ["deepseek.sign_in.submit"] = "Sign In",
-      ["deepseek.field.login"] = "Email or Phone",
-      ["deepseek.field.login_placeholder"] = "you@example.com",
-      ["deepseek.field.email"] = "Email",
-      ["deepseek.field.mobile"] = "Phone",
-      ["deepseek.field.area_code"] = "Area Code",
-      ["deepseek.field.password"] = "Password",
-      ["deepseek.field.device_id"] = "Device ID",
-      ["deepseek.error.missing_fields"] = "Enter the email or phone, the password and the device ID.",
-      ["deepseek.error.preparing"] = "The ds-web-server image is downloading. Try again in a minute.",
-      ["deepseek.error.container"] = "The ds-web-server container is not ready.",
-      ["deepseek.error.sign_in_failed"] = "DeepSeek rejected the sign-in.",
-      ["deepseek.error.invalid_credentials"] = "Wrong email, phone or password.",
-      ["deepseek.error.device_rejected"] = "DeepSeek rejected the device ID. Copy it again from the browser where you signed in.",
-      ["deepseek.error.muted"] = "DeepSeek muted this account. Try again after the mute ends.",
-      ["deepseek.error.banned"] = "DeepSeek banned this account.",
-      ["deepseek.error.blocked"] = "DeepSeek blocked the sign-in from this network.",
-      ["deepseek.error.unavailable"] = "DeepSeek did not answer. Try again.",
-    },
-    ru = {
-      ["deepseek.sign_in.title"] = "Вход в DeepSeek",
-      ["deepseek.sign_in.subtitle"] = "Роутер хранит аккаунт и синхронизирует его с контейнером.",
-      ["deepseek.sign_in.step_browser"] = "1. Войдите на chat.deepseek.com в Chrome, Edge или Firefox. Для каждого аккаунта используйте отдельный профиль браузера.",
-      ["deepseek.sign_in.open"] = "Открыть DeepSeek",
-      ["deepseek.sign_in.step_console"] = "2. На этой странице нажмите F12, откройте Console и выполните команду. Она копирует ID устройства. Если консоль запрещает вставку, сначала введите allow pasting.",
-      ["deepseek.sign_in.submit"] = "Войти",
-      ["deepseek.field.login"] = "Email или телефон",
-      ["deepseek.field.login_placeholder"] = "you@example.com",
-      ["deepseek.field.email"] = "Email",
-      ["deepseek.field.mobile"] = "Телефон",
-      ["deepseek.field.area_code"] = "Код страны",
-      ["deepseek.field.password"] = "Пароль",
-      ["deepseek.field.device_id"] = "ID устройства",
-      ["deepseek.error.missing_fields"] = "Введите email или телефон, пароль и ID устройства.",
-      ["deepseek.error.preparing"] = "Образ ds-web-server загружается. Повторите через минуту.",
-      ["deepseek.error.container"] = "Контейнер ds-web-server не готов.",
-      ["deepseek.error.sign_in_failed"] = "DeepSeek отклонил вход.",
-      ["deepseek.error.invalid_credentials"] = "Неверный email, телефон или пароль.",
-      ["deepseek.error.device_rejected"] = "DeepSeek отклонил ID устройства. Скопируйте его заново в браузере, где вы вошли.",
-      ["deepseek.error.muted"] = "DeepSeek ограничил этот аккаунт. Повторите после окончания ограничения.",
-      ["deepseek.error.banned"] = "DeepSeek заблокировал этот аккаунт.",
-      ["deepseek.error.blocked"] = "DeepSeek заблокировал вход из этой сети.",
-      ["deepseek.error.unavailable"] = "DeepSeek не ответил. Повторите попытку.",
     },
   },
 })

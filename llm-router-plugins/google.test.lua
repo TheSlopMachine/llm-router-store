@@ -1,0 +1,99 @@
+local test = require("test")
+
+local BASE = "https://generativelanguage.googleapis.com/v1beta"
+local KEY = "AIzaSy-test-key-00000000000000000000"
+local KEY_TWO = "AIzaSy-test-key-11111111111111111111"
+
+local function hello(model)
+  return { model = model or "gemini-2.5-flash", messages = { { role = "user", content = "hi" } } }
+end
+
+local function gemini_reply(text)
+  return {
+    candidates = { { content = { parts = { { text = text } } }, finishReason = "STOP" } },
+    usageMetadata = { promptTokenCount = 3, candidatesTokenCount = 5, totalTokenCount = 8 },
+  }
+end
+
+test.case("chat sends x-goog-api-key and returns text", function(t)
+  t:credentials { { id = "a", data = { api_key = KEY } } }
+  t.http:on("POST", BASE .. "/models/gemini-2.5-flash:generateContent"):reply(200, { json = gemini_reply("hello") })
+
+  local response = t:chat("google", hello())
+
+  t:equal(response.choices[1].message.content, "hello")
+  t:equal(t.http.calls[1].headers["x-goog-api-key"], KEY)
+  t.http:expect_done()
+end)
+
+test.case("a 429 cools the key for the model and moves to the next key", function(t)
+  t:credentials { { id = "a", data = { api_key = KEY } }, { id = "b", data = { api_key = KEY_TWO } } }
+  t.http:on("POST", BASE .. "/models/gemini-2.5-flash:generateContent")
+    :reply(429, { headers = { ["retry-after"] = "30" }, json = { error = { message = "quota exceeded" } } })
+    :reply(200, { json = gemini_reply("from second") })
+
+  local response = t:chat("google", hello())
+
+  t:equal(response.choices[1].message.content, "from second")
+  local first = t.http.calls[1].headers["x-goog-api-key"] == KEY and "a" or "b"
+  t:equal(t:credential(first):parked().reason, "rate limited")
+  t.http:expect_done()
+end)
+
+test.case("a free-tier zero quota parks for an hour", function(t)
+  t:credentials { { id = "a", data = { api_key = KEY } } }
+  t.http:on("POST", BASE .. "/models/gemini-2.5-pro:generateContent")
+    :reply(429, { json = { error = { message = "Quota exceeded for free_tier, limit: 0" } } })
+
+  t:raises("permission_denied", function() t:chat("google", hello("gemini-2.5-pro")) end)
+  t:equal(t:credential("a"):parked().reason, "model not on the free tier")
+end)
+
+test.case("a bad key is rejected on chat", function(t)
+  t:credentials { { id = "a", data = { api_key = KEY } } }
+  t.http:on("POST", BASE .. "/models/gemini-2.5-flash:generateContent")
+    :reply(400, { json = { error = { message = "API key not valid. Please pass a valid API key." } } })
+
+  t:raises("authentication_error", function() t:chat("google", hello()) end)
+end)
+
+test.case("models converts supported entries into router cards", function(t)
+  t:credentials { { id = "a", data = { api_key = KEY } } }
+  t.http:on("GET", BASE .. "/models"):reply(200, { json = {
+    models = {
+      { name = "models/gemini-2.5-flash", displayName = "Gemini 2.5 Flash", inputTokenLimit = 1048576, outputTokenLimit = 65536, supportedGenerationMethods = { "generateContent" } },
+      { name = "models/text-embedding-004", displayName = "Embedding 004", supportedGenerationMethods = { "embedContent" } },
+      { name = "models/aqa", displayName = "AQA", supportedGenerationMethods = { "generateContent" } },
+    },
+  } })
+
+  local models = t:models("google")
+
+  t:equal(#models, 2)
+  t:equal(models[1].name, "gemini-2.5-flash")
+  t:equal(models[2].name, "text-embedding-004")
+  t.http:expect_done()
+end)
+
+test.case("embeddings sends batchEmbedContents and returns vectors", function(t)
+  t:credentials { { id = "a", data = { api_key = KEY } } }
+  t.http:on("POST", BASE .. "/models/text-embedding-004:batchEmbedContents")
+    :reply(200, { json = { embeddings = { { values = { 0.1, 0.2 } }, { values = { 0.3, 0.4 } } } } })
+
+  local response = t:embeddings("google", { model = "text-embedding-004", input = { "one", "two" } })
+
+  t:equal(#response.data, 2)
+  t:equal(response.data[1].embedding, { 0.1, 0.2 })
+  t.http:expect_done()
+end)
+
+test.case("credential form enforces minimum length and no whitespace", function(t)
+  local view = t:open_view("google", "credential.api_key")
+  view:set("api_key", "short")
+  view:click("save")
+  t:contains(view.error, "minimum 20")
+
+  view:set("api_key", "AIzaSy key with spaces 0000000")
+  view:click("save")
+  t:contains(view.error, "whitespace")
+end)

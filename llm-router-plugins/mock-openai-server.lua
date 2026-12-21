@@ -1,22 +1,26 @@
---- @plugin Mock OpenAI Server
---- @author TheSlopMachine
---- @version 1.0.0
---- @plugin_api 2.0.0
---- @description Mock OpenAI API in a Docker container: chat, streaming, embeddings, images, speech, transcription
---- @license MIT
---- @allow_host codeload.github.com
---- @require_api docker
---- @docker.build mock https://codeload.github.com/freakynit/mock-openai-server/tar.gz/20d1a0fac8c56b39e512a74d44f9d2bdf8363d83
---- @docker.memory_limit_mb 512
---- @docker.cpu_limit 1
---- @docker.container_limit 1
+-- Mock OpenAI API in a Docker container: chat, streaming, embeddings,
+-- images, speech, transcription. freakynit/mock-openai-server is built from
+-- a pinned commit. The container listens on 8080 and accepts the API keys
+-- of its bundled config.yaml.
+local plugin = require("plugin")
+local errors = require("errors")
 
--- freakynit/mock-openai-server built from a pinned commit. The container
--- listens on 8080 and accepts the API keys of its bundled config.yaml.
+plugin.manifest {
+  id = "theslopmachine/mock-openai-server",
+  name = "Mock OpenAI Server",
+  version = "2.0.0",
+  api = "3.0",
+  description = "Mock OpenAI API in a Docker container: chat, streaming, embeddings, images, speech, transcription",
+  license = "MIT",
+  hosts = { "codeload.github.com" },
+  docker = {
+    builds = {
+      mock = { url = "https://codeload.github.com/freakynit/mock-openai-server/tar.gz/20d1a0fac8c56b39e512a74d44f9d2bdf8363d83", dockerfile = "Dockerfile" },
+    },
+    limits = { memory = "512MiB", cpu = 1, containers = 1 },
+  },
+}
 
-local docker = llm_router.docker
-
-local KEY = "mock"
 local PORT = 8080
 local API_KEY = "key-1"
 
@@ -26,232 +30,152 @@ local SPEC = {
   restart = "on_failure",
   health = {
     command = { "node", "-e", "require('net').connect(8080,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))" },
-    interval_seconds = 5,
-    timeout_seconds = 3,
-    start_period_seconds = 10,
-    retries = 6,
+    interval = "5s", timeout = "3s", start_period = "10s", retries = 6,
   },
 }
 
--- Endpoints per model of the bundled config. Unknown models serve chat.
-local MODEL_ENDPOINTS = {
-  ["dall-e-2"] = { "images/generations" },
-  ["dall-e-3"] = { "images/generations" },
-  ["tts-1"] = { "audio/speech" },
-  ["tts-1-hd"] = { "audio/speech" },
-  ["whisper-1"] = { "audio/transcriptions", "audio/translations" },
+-- Families per model of the bundled config. Unknown models serve chat.
+local SERVES = {
+  ["dall-e-2"] = { "images" },
+  ["dall-e-3"] = { "images" },
+  ["tts-1"] = { "speech" },
+  ["tts-1-hd"] = { "speech" },
+  ["whisper-1"] = { "transcriptions", "translations" },
   ["text-embedding-ada-002"] = { "embeddings" },
 }
 
-local function not_ready(message)
-  return { message = message, code = "server_error", status = 503 }
+local function server(ctx)
+  return ctx.docker:container("mock", SPEC)
 end
 
--- Builds or recreates the container when needed, starts it and waits until
--- the port answers. Every step is idempotent.
-local function ensure_running(timeout_ms)
-  local status, fault = docker.ensure(KEY, SPEC)
-  if fault ~= nil then return fault end
-  if status.state == "preparing" then
-    return not_ready("mock server image is building")
-  end
-  local _, start_fault = docker.start(KEY)
-  if start_fault ~= nil then return start_fault end
-  local _, wait_fault = docker.wait(KEY, { port = PORT, timeout_ms = timeout_ms or 30000 })
-  return wait_fault
-end
-
-local function stopped(fault)
-  return fault ~= nil and fault.docker and (fault.reason == "not_running" or fault.reason == "not_found")
-end
-
-local function with_auth(arguments)
-  arguments.headers = arguments.headers or {}
-  arguments.headers["authorization"] = "Bearer " .. API_KEY
-  return arguments
-end
-
--- One unary call. A stopped or missing container starts once, then the
--- call repeats.
-local function call(arguments, timeout_ms)
-  local client = docker.open_http(KEY, PORT, { timeout_ms = timeout_ms or 120000 })
-  with_auth(arguments)
-  local response, fault = client:request(arguments)
-  if stopped(fault) then
-    local start_fault = ensure_running()
-    if start_fault ~= nil then return nil, start_fault end
-    response, fault = client:request(arguments)
-  end
-  return response, fault
-end
-
-local function upstream_error(status, body)
-  local code = "server_error"
-  if status == 400 or status == 404 then code = "invalid_request_error" end
-  return { message = "mock server status " .. tostring(status) .. ": " .. (body or ""), code = code, status = status >= 400 and status <= 599 and status or 502 }
-end
-
-local function post_json(path, payload)
-  local response, fault = call({
-    method = "POST", url = path,
-    headers = { ["content-type"] = "application/json" },
-    body = json.encode(payload),
-  })
-  if fault ~= nil then return nil, fault end
-  if response.status ~= 200 then return nil, upstream_error(response.status, response.body) end
-  return response, nil
-end
-
-local function chat_payload(request, stream)
-  return {
-    model = request.model_name,
-    messages = request.messages,
-    tools = request.tools,
-    tool_choice = request.tool_choice,
-    max_tokens = request.max_tokens,
-    max_completion_tokens = request.max_completion_tokens,
-    temperature = request.temperature,
-    top_p = request.top_p,
-    stop = request.stop,
-    response_format = request.response_format,
-    stream = stream,
-    stream_options = stream and { include_usage = true } or nil,
-  }
-end
-
-llm_router.register("mock-openai-server", {
-  initialize = function(ctx)
-    local fault = ensure_running(20000)
-    if fault ~= nil then
-      llm_router.log("info", "mock server not ready at initialization", { reason = fault.reason, error = fault.message })
+-- One request to the container. A stopped container starts once and the
+-- request repeats.
+local function send(ctx, method, path, options)
+  local container = server(ctx)
+  options.bearer = API_KEY
+  options.timeout = options.timeout or "2m"
+  local response, failure = errors.try(function()
+    return container:http(PORT):request(method, path, options)
+  end)
+  if failure then
+    if not (errors.is(failure, "docker") and (failure.reason == "not_running" or failure.reason == "not_found")) then
+      error(failure)
     end
-  end,
+    container:up { port = PORT, timeout = "30s" }
+    response = container:http(PORT):request(method, path, options)
+  end
+  if not response.ok then error(errors.from_response(response)) end
+  return response
+end
 
-  jobs = {
-    keep_running = {
-      interval_seconds = 60,
-      run_on_startup = true,
-      timeout_ms = 120000,
-      run = function(ctx)
-        local fault = ensure_running(90000)
-        if fault ~= nil and fault.reason ~= "preparing" then
-          llm_router.log("warn", "mock server not running", { reason = fault.reason, error = fault.message })
-        end
-        return true
-      end,
+local function chat(ctx, request, reply)
+  local response = send(ctx, "POST", "/v1/chat/completions", {
+    json = {
+      model = request.model, messages = request.messages, tools = request.tools, tool_choice = request.tool_choice,
+      max_tokens = request.max_tokens, max_completion_tokens = request.max_completion_tokens,
+      temperature = request.temperature, top_p = request.top_p, stop = request.stop, response_format = request.response_format,
+      stream = request.stream or nil, stream_options = request.stream and { include_usage = true } or nil,
     },
-  },
+    stream = request.stream == true,
+    timeout = request.stream and "15m" or "2m",
+  })
+  if not request.stream then
+    reply:response(response:json())
+    return
+  end
+  for event in response:events("sse") do
+    if event.data == "[DONE]" then break end
+    if event.data ~= "" then reply:chunk(event:json()) end
+  end
+end
 
-  complete = function(ctx, request)
-    local response, fault = post_json("/v1/chat/completions", chat_payload(request, false))
-    if fault ~= nil then return nil, fault end
-    return json.decode(response.body), nil
-  end,
-
-  complete_stream = function(ctx, request, emit)
-    local client = docker.open_http(KEY, PORT, { timeout_ms = 900000 })
-    local arguments = with_auth({
-      method = "POST", url = "/v1/chat/completions",
-      headers = { ["content-type"] = "application/json" },
-      body = json.encode(chat_payload(request, true)),
-      on_response = function(head)
-        if head.status ~= 200 then return upstream_error(head.status, head.body) end
-      end,
-      on_line = function(line)
-        local payload = line:match("^data: (.*)$")
-        if payload == nil or payload == "[DONE]" then return end
-        local chunk = json.decode(payload)
-        if (chunk.choices ~= nil and #chunk.choices > 0) or chunk.usage ~= nil then emit(chunk) end
-      end,
+local function test_model(ctx, model)
+  if model.family ~= "chat" then
+    local response = errors.try(function() return send(ctx, "GET", "/v1/models/" .. model.name, { timeout = "30s" }) end)
+    if response then return "healthy", nil, "listed" end
+    return "unhealthy", "model not configured"
+  end
+  local response, failure = errors.try(function()
+    return send(ctx, "POST", "/v1/chat/completions", {
+      json = { model = model.name, messages = { { role = "user", content = "hi" } }, max_tokens = 8 }, timeout = "30s",
     })
-    local _, fault = client:stream(arguments)
-    if stopped(fault) then
-      local start_fault = ensure_running()
-      if start_fault ~= nil then return nil, start_fault end
-      _, fault = client:stream(arguments)
+  end)
+  if failure then
+    if failure.status == 400 then return "unhealthy", failure.message end
+    return "unknown", failure.message
+  end
+  local choice = response:json().choices[1]
+  return "healthy", nil, choice and choice.message and choice.message.content or ""
+end
+
+plugin.provider("mock-openai-server", {
+  models = function(ctx)
+    local cards = {}
+    for _, entry in ipairs(send(ctx, "GET", "/v1/models", { timeout = "30s" }):json().data or {}) do
+      cards[#cards + 1] = { name = entry.id, serves = SERVES[entry.id] }
     end
-    return nil, fault
+    return cards
   end,
 
-  embed = function(ctx, request)
-    local response, fault = post_json("/v1/embeddings", {
-      model = request.model_name, input = request.input, encoding_format = "float", dimensions = request.dimensions,
-    })
-    if fault ~= nil then return nil, fault end
-    return json.decode(response.body), nil
+  chat = chat,
+
+  embeddings = function(ctx, request)
+    local body = send(ctx, "POST", "/v1/embeddings", {
+      json = { model = request.model, input = request.input, encoding_format = "float", dimensions = request.dimensions },
+    }):json()
+    local vectors = {}
+    for index, item in ipairs(body.data or {}) do vectors[index] = item.embedding end
+    return { vectors = vectors, usage = { input_tokens = body.usage and body.usage.prompt_tokens or 0 } }
   end,
 
-  generate_image = function(ctx, request)
-    local response, fault = post_json("/v1/images/generations", {
-      model = request.model_name, prompt = request.prompt, n = request.n, size = request.size,
-      quality = request.quality, style = request.style, response_format = "b64_json",
-    })
-    if fault ~= nil then return nil, fault end
-    local payload = json.decode(response.body)
-    return { created = payload.created, data = payload.data }, nil
+  images = function(ctx, request)
+    local body = send(ctx, "POST", "/v1/images/generations", {
+      json = { model = request.model, prompt = request.prompt, n = request.n, size = request.size,
+        quality = request.quality, style = request.style, response_format = "b64_json" },
+    }):json()
+    local images = {}
+    for _, item in ipairs(body.data or {}) do
+      if item.b64_json then
+        images[#images + 1] = { data = require("encoding").base64.decode(item.b64_json), revised_prompt = item.revised_prompt }
+      elseif item.url then
+        images[#images + 1] = { url = item.url }
+      end
+    end
+    return { images = images }
   end,
 
   speech = function(ctx, request)
-    local format = request.response_format or "mp3"
-    local response, fault = post_json("/v1/audio/speech", {
-      model = request.model_name, input = request.input, voice = request.voice or "alloy",
-      response_format = format, speed = request.speed,
+    local format = request.format or "mp3"
+    local response = send(ctx, "POST", "/v1/audio/speech", {
+      json = { model = request.model, input = request.input, voice = request.voice or "alloy", response_format = format, speed = request.speed },
     })
-    if fault ~= nil then return nil, fault end
-    return { audio_b64 = llm_router.base64_encode(response.body), format = format }, nil
+    return { audio = response.body, format = format }
   end,
 
-  transcribe = function(ctx, request)
-    local path = "/v1/audio/transcriptions"
-    if request.task == "translate" then path = "/v1/audio/translations" end
+  transcriptions = function(ctx, request)
+    local path = request.task == "translate" and "/v1/audio/translations" or "/v1/audio/transcriptions"
     local parts = {
       { name = "file", data = request.file, filename = request.file_name or "audio.wav", content_type = request.content_type },
-      { name = "model", value = request.model_name },
+      { name = "model", value = request.model },
       { name = "response_format", value = "json" },
     }
-    if request.language ~= nil and request.task ~= "translate" then
-      table.insert(parts, { name = "language", value = request.language })
-    end
-    local body, content_type = llm_router.multipart(parts)
-    local response, fault = call({ method = "POST", url = path, headers = { ["content-type"] = content_type }, body = body })
-    if fault ~= nil then return nil, fault end
-    if response.status ~= 200 then return nil, upstream_error(response.status, response.body) end
-    local payload = json.decode(response.body)
-    return { text = payload.text, task = request.task }, nil
+    if request.language and request.task ~= "translate" then parts[#parts + 1] = { name = "language", value = request.language } end
+    return { text = send(ctx, "POST", path, { multipart = parts }):json().text }
   end,
 
-  get_model_infos = function(ctx)
-    local response, fault = call({ method = "GET", url = "/v1/models" }, 30000)
-    if fault ~= nil then return nil, fault end
-    if response.status ~= 200 then return nil, upstream_error(response.status, response.body) end
-    local cards = {}
-    for _, entry in ipairs(json.decode(response.body).data or {}) do
-      table.insert(cards, {
-        name = entry.id,
-        display_name = entry.id,
-        endpoints = MODEL_ENDPOINTS[entry.id] or { "chat/completions" },
-      })
-    end
-    return cards, nil
-  end,
+  test_model = test_model,
 
-  check_model = function(ctx, model_ref)
-    if model_ref.endpoint ~= "chat" then
-      local response, fault = call({ method = "GET", url = "/v1/models/" .. model_ref.model_name }, 30000)
-      if fault ~= nil then return { status = "unknown", message = fault.message } end
-      if response.status == 200 then return { status = "healthy", response = "listed" } end
-      if response.status == 404 then return { status = "unhealthy", message = "model not configured" } end
-      return { status = "unknown", message = "status " .. tostring(response.status) }
-    end
-    local response, fault = post_json("/v1/chat/completions", {
-      model = model_ref.model_name, messages = { { role = "user", content = "hi" } }, max_tokens = 8,
-    })
-    if fault ~= nil then
-      if fault.status == 400 then return { status = "unhealthy", message = fault.message } end
-      return { status = "unknown", message = fault.message }
-    end
-    local payload = json.decode(response.body)
-    local content = payload.choices and payload.choices[1] and payload.choices[1].message and payload.choices[1].message.content or ""
-    return { status = "healthy", response = string.sub(content, 1, 60) }
-  end,
+  jobs = {
+    keep_running = {
+      every = "1m",
+      on_start = true,
+      timeout = "2m",
+      run = function(ctx)
+        local _, failure = errors.try(function() server(ctx):up { port = PORT, timeout = "90s" } end)
+        if failure and failure.reason ~= "preparing" then
+          ctx.log:warn("mock server not running", { reason = failure.reason, detail = failure.message })
+        end
+      end,
+    },
+  },
 })

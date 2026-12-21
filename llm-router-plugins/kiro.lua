@@ -1,12 +1,71 @@
---- @plugin Kiro AI
---- @author TheSlopMachine
---- @version 6.2.0
---- @plugin_api 2.4.0
---- @description AWS Kiro models via device login (OAuth2 with proactive refresh)
---- @allow_host codewhisperer.us-east-1.amazonaws.com
---- @allow_host oidc.us-east-1.amazonaws.com
---- @allow_host q.us-east-1.amazonaws.com
---- @allow_host q.eu-central-1.amazonaws.com
+-- AWS Kiro models through device login (OAuth2 device code with token
+-- refresh). Generation answers with an AWS event stream.
+local plugin = require("plugin")
+local ui = require("ui")
+local errors = require("errors")
+local attempt = require("attempt")
+local json = require("json")
+local crypto = require("crypto")
+local time = require("time")
+local t = ui.t
+
+local ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAMKADAAQAAAABAAAAMAAAAADbN2wMAAAEJElEQVRoBdVaPUwUQRR+e5JQaPAoUAtNDrHSRH4qrmJNNIKNZ2ElyUGl3eViYQmJlQ13l1iZGCDRykKwMCRanI3YQTShAnOJNEJzMVrQsL5v17nbvdvFebN3x/ES2NmZN2++b+bN2/k5iyKkMOnYZNFdLrYdohQ5lIxQbU+2RVWLqMLGy4xjOf/e2gxriHWCwsBTnLPIoO1gyfG+WRatcCfm82tWxY8k4X9ZmHSyjkUb3QYeGB2HMsBWYox+zLURAHguWPIXdmv6FNFMbs1aBj6XANwG7Dru56Y9hPnh0CjcyXMhiwonBjxIewFlEUmrcMcZcQ6590+gsPvcSPDkmDmB2F3I7PaZHk5NtJrAxetEV8aJ8Ow941k/+E30a49o+zPR7jdO/4zfKo/ABAik4pvyLFy9RZR+QNR3PsQi5w0MEQ2lvbKtD0Trr+MRcRh7Tysmb+9p/uo9JAIBXYEuRujdU6L9Hd1aDXo8mQMfsoZirVeAv/9MBl4ZxkhNP+e6N1WO/BmbQHracw150/Ua9iNzG7EIwA1GM3UgpimM4u28We1YBDBhWyWY4CauZEwAEzA02sRgNHZPXtmYgAqH8iajawxc9iJTtEZziTGBSzwCOpLP58nixXypVKqpVyoV6u/vp8HBQapWq7V8JEBCIsYEdBsqFosunvn5+RoukAFwEFldXa3lI6FrV1UyIqDbiL93o9Ig4ZdzPJklYkRArW/+11AymST8QdSzMT08POyWq3/SwGBEQNLI3NycCz6XyymMlM1mKZVKkW3blMkEPyT4JkjE4q0kr4lkMs7xH1/gdklhSt9y20dAH0pdUzIKRgTOhi2X6+3HTh380TdhRACf/W4RMQF3lyWcaBKy+98l2kRiAtdirN11oGHrKRERAYRPya5LAkTpSndnIgKtXD4rwI3P7S+NOUe/iwi0u/cBtW0jIInNR/dZdOn2OpEkhMKS9gjA8O7XYOPSxoK1m992+MxIKjgX0pY3T7xzHSzmcDCFVSmOU1ohsLf1UW5JRADmd3iYlYzh/qZFsv7KzJC2C4WZ77sQlivPM+19tBSLQCsmNuYRXNNUYhHQOaA9aqIr8Dp2oggm+I4muKuO0gzJL7+IDnsAh8Pbl9nm6AVTAI2el8b9AAzc1CxMObhaGgkUCF6wvMAGB3tZuNQeL8awINt4WyendHCSAeA/+HjdXy5oLqDKhx2bIFBkAvX9XkCly1/4tCbBl2UrXQ4zEh6PwFKCb/rKfNNRjtTq0gIGv4LbexWFZuNM5k5zZPBVdnv3PNslgPtWdiU3o9NgTNo79P3kQI0AMYkldqWuHgn0PJ8BzT5mrIo4Yw6K+2MPvvjGbxOCJcf79m+ezsJb/EiaCKhC9wKc75BZYYLzUkwoqco68XT9nH9uwz3+CZESwSas3b8/ExZRJVh0vQAAAABJRU5ErkJggg=="
+
+plugin.manifest {
+  id = "theslopmachine/kiro-ai",
+  name = "Kiro AI",
+  version = "7.0.0",
+  api = "3.0",
+  description = "AWS Kiro models via device login (OAuth2 with token refresh)",
+  hosts = {
+    "codewhisperer.us-east-1.amazonaws.com",
+    "oidc.us-east-1.amazonaws.com",
+    "q.us-east-1.amazonaws.com",
+    "q.eu-central-1.amazonaws.com",
+  },
+  icon = ICON,
+}
+
+plugin.locales {
+  en = {
+    ["kiro.access_token"] = "Access token",
+    ["kiro.refresh_token"] = "Refresh token",
+    ["kiro.method"] = "Method",
+    ["kiro.builder_id"] = "AWS Builder ID",
+    ["kiro.idc"] = "IAM Identity Center",
+    ["kiro.start_url"] = "Start URL",
+    ["kiro.device_login"] = "Device login",
+    ["kiro.method_subtitle"] = "Use the same Kiro account as in the IDE.",
+    ["kiro.start_device"] = "Start device login",
+    ["kiro.complete_subtitle"] = "Open the verification page, then enter the code below.",
+    ["kiro.device_code"] = "Device code",
+    ["kiro.open_verify"] = "Open verification page",
+    ["kiro.waiting"] = "Waiting for sign-in. Checks every {seconds} s.",
+    ["kiro.expired"] = "The device login expired. Start again.",
+    ["kiro.start_over"] = "Start over",
+    ["kiro.manual"] = "Tokens",
+    ["kiro.manual_subtitle"] = "Paste tokens from a previous login, or use device login instead.",
+  },
+  ru = {
+    ["kiro.access_token"] = "Токен доступа",
+    ["kiro.refresh_token"] = "Токен обновления",
+    ["kiro.method"] = "Метод",
+    ["kiro.builder_id"] = "AWS Builder ID",
+    ["kiro.idc"] = "IAM Identity Center",
+    ["kiro.start_url"] = "Стартовый URL",
+    ["kiro.device_login"] = "Вход устройства",
+    ["kiro.method_subtitle"] = "Используйте ту же учетную запись Kiro, что и в IDE.",
+    ["kiro.start_device"] = "Начать вход устройства",
+    ["kiro.complete_subtitle"] = "Откройте страницу подтверждения и введите код ниже.",
+    ["kiro.device_code"] = "Код устройства",
+    ["kiro.open_verify"] = "Открыть страницу подтверждения",
+    ["kiro.waiting"] = "Ожидание входа. Проверка каждые {seconds} с.",
+    ["kiro.expired"] = "Вход устройства истек. Начните заново.",
+    ["kiro.start_over"] = "Начать заново",
+    ["kiro.manual"] = "Токены",
+    ["kiro.manual_subtitle"] = "Вставьте токены из прошлого входа или используйте вход устройства.",
+  },
+}
 
 -- The client identity every Kiro call sends. AWS answers "This version of Kiro
 -- is no longer supported" (FEATURE_NOT_SUPPORTED) when the identifier carries
@@ -16,662 +75,406 @@
 local KIRO_IDE_VERSION = "1.4.154"
 local KIRO_SDK_VERSION = "3.738.0"
 local USER_AGENT = "aws-sdk-js/" .. KIRO_SDK_VERSION .. " KiroIDE-" .. KIRO_IDE_VERSION
-local AMZ_USER_AGENT = "aws-sdk-js/" .. KIRO_SDK_VERSION .. " KiroIDE-" .. KIRO_IDE_VERSION
 
-local DEFAULT_REGION = "us-east-1"
+-- The OIDC host of sign-in and refresh. Only this region is in `hosts`.
+local OIDC_REGION = "us-east-1"
 local BUILDER_START_URL = "https://view.awsapps.com/start"
 local ISSUER_URL = "https://identitycenter.amazonaws.com/ssoins-722374e8c3c8e6c6"
-local CONVERSATION_NS = "34f7193f-561d-4050-bc84-9547d953d6bf"
--- Router maximum for http_client timeout_ms (whole-exchange cap, default 60s).
-local STREAM_TIMEOUT_MS = 300000
--- A quota-exhausted account stays parked at least this long (router cap: 90d).
--- The dashboard still offers a manual unpark, e.g. after topping up credit.
-local QUOTA_PARK_SECS = 7 * 24 * 3600
-local MAX_PARK_SECS = 90 * 24 * 3600
--- Short-lived markers that survive the router hiding parked accounts, so the
--- final error can say what the pool is waiting on (see final_error).
-local STATE_SCOPE = "cred_state"
+local CONVERSATION_NAMESPACE = "34f7193f-561d-4050-bc84-9547d953d6bf"
+-- A quota-exhausted account stays parked at least a week. The dashboard
+-- still offers a manual unpark, for example after topping up credit.
+local QUOTA_PARK_SECONDS = 7 * 24 * 3600
+local MAX_PARK_SECONDS = 90 * 24 * 3600
+-- Kiro's 429 (AWS ThrottlingException) carries no Retry-After in practice:
+-- the AWS SDK backs off client-side. The short park only keeps the next
+-- attempt off the same account for a moment.
+local RATE_LIMIT_PARK_SECONDS = 5
 
-local function oidc_url(region, path) return "https://oidc." .. region .. ".amazonaws.com/" .. path end
-
-local function region_of(credential, provider_config)
-  if credential and credential.data and credential.data.region and credential.data.region ~= "" then
-    return credential.data.region
-  end
-  if provider_config and provider_config.region and provider_config.region ~= "" then return provider_config.region end
-  return DEFAULT_REGION
+local function oidc_url(path)
+  return "https://oidc." .. OIDC_REGION .. ".amazonaws.com/" .. path
 end
 
--- ── Runtime region + model discovery ──
+local function trim(value)
+  return (tostring(value or ""):match("^%s*(.-)%s*$"))
+end
 
--- Q Developer profiles live in us-east-1/eu-central-1 only. A stored IdC
+-- ---------------------------------------------------------------------------
+-- Runtime region and profile
+-- ---------------------------------------------------------------------------
+
+-- Q Developer profiles live in us-east-1 and eu-central-1 only. A stored IdC
 -- region is a token region, not a runtime region. The profileArn region
 -- wins when present; hosts come from a fixed list, never raw input.
-local PROFILE_REGIONS = { "us-east-1", "eu-central-1" }
-
-local function valid_region(s) return type(s) == "string" and s:lower():match("^[a-z][a-z]-[a-z]+-%d+$") ~= nil end
+local PROFILE_REGIONS = { ["us-east-1"] = true, ["eu-central-1"] = true }
 
 local function region_from_arn(arn)
-  if type(arn) ~= "string" then return nil end
+  if type(arn) ~= "string" then
+    return nil
+  end
   local region = arn:lower():match("^arn:aws:codewhisperer:([a-z0-9-]+):")
-  if region and valid_region(region) then return region end
+  if region and PROFILE_REGIONS[region] then
+    return region
+  end
   return nil
 end
 
-local function runtime_region(credential, provider_config)
-  local data = credential and credential.data or {}
+local function runtime_region(credential)
+  local data = credential.data
   local arn_region = region_from_arn(data.profile_arn) or region_from_arn(data.profileArn)
-  if arn_region then return arn_region end
-  local stored = region_of(credential, provider_config):lower()
-  for _, region in ipairs(PROFILE_REGIONS) do
-    if stored == region then return stored end
+  if arn_region then
+    return arn_region
   end
-  return DEFAULT_REGION
+  local stored = tostring(data.region or ""):lower()
+  if PROFILE_REGIONS[stored] then
+    return stored
+  end
+  return "us-east-1"
 end
 
 local function runtime_host(region)
-  if region == "us-east-1" then return "https://codewhisperer.us-east-1.amazonaws.com" end
+  if region == "us-east-1" then
+    return "https://codewhisperer.us-east-1.amazonaws.com"
+  end
   return "https://q." .. region .. ".amazonaws.com"
 end
 
--- GenerateAssistantResponse now demands a profileArn from every account.
--- Builder ID accounts have no Q Developer profile of their own: kiro-cli sends
--- AWS's shared Builder ID profile for them, and so does this plugin. Accounts
--- with a stored profile (IdC, desktop imports) send theirs.
+-- GenerateAssistantResponse demands a profileArn from every account. Builder
+-- ID accounts have no Q Developer profile of their own: kiro-cli sends AWS's
+-- shared Builder ID profile for them, and so does this plugin. Accounts with
+-- a stored profile (IdC, desktop imports) send theirs.
 local BUILDER_ID_PROFILE_ARN = "arn:aws:codewhisperer:us-east-1:638616132270:profile/AAAACCCCXXXX"
 
 local function profile_arn_for(credential)
-  local data = credential and credential.data or {}
+  local data = credential.data
   local arn = data.profile_arn
-  if type(arn) ~= "string" or arn == "" then arn = data.profileArn end
-  if type(arn) == "string" and arn ~= "" then return arn end
-  local start_url = data.start_url
-  if start_url == nil or start_url == "" or start_url == BUILDER_START_URL then return BUILDER_ID_PROFILE_ARN end
+  if type(arn) ~= "string" or arn == "" then
+    arn = data.profileArn
+  end
+  if type(arn) == "string" and arn ~= "" then
+    return arn
+  end
+  if (data.start_url or "") == "" or data.start_url == BUILDER_START_URL then
+    return BUILDER_ID_PROFILE_ARN
+  end
   return nil
 end
 
-local function generate_url(credential, provider_config)
-  return runtime_host(runtime_region(credential, provider_config)) .. "/generateAssistantResponse"
-end
-
-local function discovery_endpoints(region)
-  local urls = { "https://q." .. region .. ".amazonaws.com/ListAvailableModels" }
-  if region ~= "us-east-1" then table.insert(urls, "https://q.us-east-1.amazonaws.com/ListAvailableModels") end
-  return urls
-end
-
-local function parse_model_list(body)
-  local ok, parsed = pcall(json.decode, body)
-  if not ok or type(parsed) ~= "table" then return nil end
-  local items = parsed.models
-  if type(items) ~= "table" then items = parsed.availableModels end
-  if type(items) ~= "table" then return nil end
-  local out, seen = {}, {}
-  for _, item in ipairs(items) do
-    if type(item) == "table" then
-      local id = item.modelId
-      if type(id) ~= "string" or id == "" then id = item.id end
-      if type(id) == "string" and id ~= "" and not seen[id] then
-        seen[id] = true
-        local name = item.modelName
-        if type(name) ~= "string" or name == "" then name = item.name end
-        if type(name) ~= "string" or name == "" then name = id end
-        -- Raw catalog entry, so real capabilities (input types, limits) can be read.
-        local raw_ok, raw = pcall(json.encode, item)
-        llm_router.log("info", "catalog entry", { model = id, raw = raw_ok and string.sub(raw, 1, 2000) or "unencodable" })
-        local context = 200000
-        local max_output = 32000
-        if type(item.tokenLimits) == "table" then
-          local max_input = tonumber(item.tokenLimits.maxInputTokens)
-          if max_input and max_input > 0 then context = math.floor(max_input) end
-          local out_limit = tonumber(item.tokenLimits.maxOutputTokens)
-          if out_limit and out_limit > 0 then max_output = math.floor(out_limit) end
-        end
-        local modalities = { "text" }
-        if type(item.supportedInputTypes) == "table" then
-          for _, kind in ipairs(item.supportedInputTypes) do
-            if tostring(kind):upper() == "IMAGE" then table.insert(modalities, "image") end
-          end
-        end
-        table.insert(out, {
-          name = id,
-          display_name = name,
-          context_window = context,
-          max_tokens = max_output,
-          supported_parameters = { "tools" },
-          input_modalities = modalities,
-          output_modalities = { "text" },
-          endpoints = { "chat/completions" },
-        })
-      end
-    end
-  end
-  if #out == 0 then return nil end
-  return out
-end
-
--- `send` performs one request, through the selected proxy pool.
-local function fetch_model_list(send, url, token, profile_arn)
-  local target = url .. "?origin=AI_EDITOR"
-  if type(profile_arn) == "string" and profile_arn ~= "" then target = target .. "&profileArn=" .. profile_arn end
-  local resp, err = send({
-    method = "GET",
-    url = target,
-    headers = {
-      ["Authorization"] = "Bearer " .. token,
-      ["Accept"] = "application/json",
-      ["User-Agent"] = USER_AGENT,
-    },
-  })
-  if err then
-    llm_router.log("warn", "catalog request fails", { url = url, reason = type(err) == "table" and tostring(err.message) or tostring(err) })
-    return nil
-  end
-  if resp.status ~= 200 then
-    llm_router.log("warn", "catalog rejected", { url = url, status = resp.status, body = string.sub(tostring(resp.body or ""), 1, 300) })
-    return nil
-  end
-  return parse_model_list(resp.body)
-end
-
--- ── Thinking support ──
+-- ---------------------------------------------------------------------------
+-- Model catalogue
+-- ---------------------------------------------------------------------------
 
 -- Only these models accept Kiro thinking controls. Adaptive envelope
--- (output_config + thinking type) for Claude; native reasoning.effort
--- for GPT-5.6. Anything else with a -thinking suffix fails closed:
--- Kiro 400s unknown thinking requests.
+-- (output_config + thinking type) for Claude; native reasoning.effort for
+-- GPT-5.6. Anything else with a -thinking suffix fails closed: Kiro 400s
+-- unknown thinking requests.
 local ADAPTIVE_THINKING_MODELS = { ["claude-opus-5"] = true, ["claude-sonnet-5"] = true }
 local NATIVE_REASONING_MODELS = { ["gpt-5.6-sol"] = true, ["gpt-5.6-terra"] = true, ["gpt-5.6-luna"] = true }
 local EFFORT_BUDGETS = { low = 8000, medium = 16000, high = 32000, xhigh = 64000, max = 120000 }
+local EFFORTS = { "max", "xhigh", "high", "medium", "low" }
 
-local function resolve_effort(request)
-  local effort = ""
-  if request and type(request.reasoning_effort) == "string" then effort = request.reasoning_effort:lower() end
-  if effort == "minimal" then effort = "low" end
-  if effort == "" or effort == "none" then return "" end
-  if not EFFORT_BUDGETS[effort] then return "" end
-  return effort
+local function thinks(model)
+  return ADAPTIVE_THINKING_MODELS[model] or NATIVE_REASONING_MODELS[model]
 end
 
--- Splits a requested model into its upstream id plus thinking flag. A
--- -thinking suffix enables thinking; an explicit effort on an allowlisted
--- model does the same without the suffix. Anything else thinking-flavored
--- returns nil plus an invalid_request table.
-local function resolve_model(model, effort)
-  local upstream, thinking = model, false
-  if type(model) == "string" and model:sub(-9) == "-thinking" then
-    thinking = true
-    upstream = model:sub(1, -10)
-  elseif effort ~= "" and (ADAPTIVE_THINKING_MODELS[model] or NATIVE_REASONING_MODELS[model]) then
-    thinking = true
-    upstream = model
+local function cards_of(body)
+  local items = type(body) == "table" and (body.models or body.availableModels) or nil
+  if type(items) ~= "table" then
+    return nil
   end
-  if thinking and not ADAPTIVE_THINKING_MODELS[upstream] and not NATIVE_REASONING_MODELS[upstream] then
-    return nil,
-      false,
-      {
-        message = "model " .. tostring(model) .. " does not support thinking on kiro",
-        code = "invalid_request_error",
-        status = 400,
-      }
-  end
-  return upstream, thinking, nil
-end
-
--- Appends -thinking variants for allowlisted models to a discovered list.
-local function with_thinking_variants(models)
-  local out = {}
-  for _, m in ipairs(models) do
-    table.insert(out, m)
-    if ADAPTIVE_THINKING_MODELS[m.name] or NATIVE_REASONING_MODELS[m.name] then
-      table.insert(out, {
-        name = m.name .. "-thinking",
-        display_name = m.display_name .. " (Thinking)",
-        context_window = m.context_window,
-        max_tokens = m.max_tokens,
-        supported_parameters = { "tools" },
-        input_modalities = m.input_modalities,
-        output_modalities = { "text" },
-        endpoints = { "chat/completions" },
-        reasoning = { default_enabled = true, supported_efforts = { "max", "xhigh", "high", "medium", "low" } },
-      })
+  local cards, seen = {}, {}
+  for _, item in ipairs(items) do
+    local id = item.modelId
+    if type(id) ~= "string" or id == "" then
+      id = item.id
     end
-  end
-  return out
-end
-
--- Reasoning trace out of a reasoningContentEvent payload: object form
--- ({text} or {Text}), plain string form, or flat {text}.
-local function reasoning_text(p)
-  local rt = p.reasoningText
-  if type(rt) == "table" then
-    if type(rt.text) == "string" and rt.text ~= "" then return rt.text end
-    if type(rt.Text) == "string" and rt.Text ~= "" then return rt.Text end
-    return ""
-  end
-  if type(rt) == "string" and rt ~= "" then return rt end
-  if type(p.text) == "string" then return p.text end
-  return ""
-end
-
-local THINK_OPEN, THINK_CLOSE = "<thinking>", "</thinking>"
-
--- Stream-safe splitter: routes one content slice into content vs reasoning
--- buckets by <thinking> state. A tag split across frames is held in
--- st.pending (</thinking> is the longest at 11 chars) and completed on
--- the next slice.
-local function split_thinking(st, raw, content_arr, reasoning_arr)
-  local text = (st.pending or "") .. (raw or "")
-  st.pending = ""
-  local function emit(s)
-    if s == "" then return end
-    if st.thinkingMode then
-      table.insert(reasoning_arr, s)
-    else
-      table.insert(content_arr, s)
-    end
-  end
-  while #text > 0 do
-    local tag = st.thinkingMode and THINK_CLOSE or THINK_OPEN
-    local s, e = text:find(tag, 1, true)
-    if not s then
-      local hold = #text + 1
-      local from = math.max(1, #text - 10)
-      for i = from, #text do
-        if tag:sub(1, #text - i + 1) == text:sub(i) then
-          hold = i
-          break
+    if type(id) == "string" and id ~= "" and not seen[id] then
+      seen[id] = true
+      local name = item.modelName
+      if type(name) ~= "string" or name == "" then
+        name = item.name
+      end
+      if type(name) ~= "string" or name == "" then
+        name = id
+      end
+      local card = { name = id, display_name = name, parameters = { "tools" }, input_modalities = { "text" } }
+      local limits = item.tokenLimits
+      if type(limits) == "table" then
+        local input = tonumber(limits.maxInputTokens)
+        if input and input > 0 then
+          card.context_window = math.floor(input)
+        end
+        local output = tonumber(limits.maxOutputTokens)
+        if output and output > 0 then
+          card.max_output_tokens = math.floor(output)
         end
       end
-      emit(text:sub(1, hold - 1))
-      st.pending = text:sub(hold)
-      return
-    end
-    emit(text:sub(1, s - 1))
-    st.thinkingMode = not st.thinkingMode
-    text = text:sub(e + 1)
-  end
-end
-
--- ── Binary AWS event-stream framing ──
-
-local function u32be(s, pos)
-  local a, b, c, d = string.byte(s, pos, pos + 3)
-  return ((a * 256 + b) * 256 + c) * 256 + d
-end
-
--- Split a buffer into complete frames, returning frames + remainder.
-local function split_frames(buf)
-  local frames = {}
-  local pos = 1
-  while #buf - pos + 1 >= 16 do
-    local total = u32be(buf, pos)
-    if total < 16 or pos + total - 1 > #buf then break end
-    table.insert(frames, buf:sub(pos, pos + total - 1))
-    pos = pos + total
-  end
-  return frames, buf:sub(pos)
-end
-
-local function parse_frame(frame)
-  local headers_len = u32be(frame, 5)
-  local headers = {}
-  local off = 13
-  local header_end = 12 + headers_len
-  while off < header_end do
-    local name_len = string.byte(frame, off)
-    off = off + 1
-    local name = frame:sub(off, off + name_len - 1)
-    off = off + name_len
-    local vtype = string.byte(frame, off)
-    off = off + 1
-    if vtype ~= 7 then return nil end
-    local vlen = string.byte(frame, off) * 256 + string.byte(frame, off + 1)
-    off = off + 2
-    headers[name] = frame:sub(off, off + vlen - 1)
-    off = off + vlen
-  end
-  local payload = {}
-  local payload_end = #frame - 4
-  if payload_end > header_end then
-    local raw = frame:sub(header_end + 1, payload_end):match("^%s*(.-)%s*$")
-    if raw ~= "" then
-      local ok, parsed = pcall(json.decode, raw)
-      if ok and type(parsed) == "table" then
-        payload = parsed
-      else
-        payload = { raw = raw }
+      for _, kind in ipairs(type(item.supportedInputTypes) == "table" and item.supportedInputTypes or {}) do
+        if tostring(kind):upper() == "IMAGE" then
+          card.input_modalities = { "text", "image" }
+        end
+      end
+      cards[#cards + 1] = card
+      if thinks(id) then
+        cards[#cards + 1] = {
+          name = id .. "-thinking",
+          display_name = name .. " (Thinking)",
+          context_window = card.context_window,
+          max_output_tokens = card.max_output_tokens,
+          parameters = { "tools" },
+          input_modalities = card.input_modalities,
+          reasoning = { efforts = EFFORTS, default_effort = "high", enabled_by_default = true, mandatory = true },
+        }
       end
     end
   end
-  return { headers = headers, payload = payload }
-end
-
--- The plugin Lua state keeps a fixed-size value stack, so joining thousands
--- of response fragments with one table.concat call overflows it. Grouped
--- joining keeps the live operand count flat for responses of any length.
-local JOIN_GROUP_SIZE = 256
-
-local function join_parts(parts)
-  local count = #parts
-  if count <= JOIN_GROUP_SIZE then return table.concat(parts, "") end
-  local groups = {}
-  local index = 1
-  while index <= count do
-    local stop = math.min(index + JOIN_GROUP_SIZE - 1, count)
-    local pieces = {}
-    for position = index, stop do
-      pieces[#pieces + 1] = parts[position]
-    end
-    groups[#groups + 1] = table.concat(pieces, "")
-    index = stop + 1
+  if #cards == 0 then
+    return nil
   end
-  return join_parts(groups)
+  return cards
 end
 
--- One decoder for unary and streaming responses. `sink(kind, value)` gets
--- "content" and "reasoning" text slices and finished "tool" calls in order.
-local function new_decoder(thinking, sink)
-  return {
-    sink = sink,
-    split = thinking == true,
-    think_state = { thinkingMode = false, pending = "" },
-    builders = {},
-    order = {},
-    open_tool_id = nil,
-    tool_count = 0,
-    has_output = false,
-    stop_reason = "",
-    usage = nil,
-    exception = nil,
-  }
+-- Catalog targets of one account: the runtime region, then us-east-1. Since
+-- Nov 2026 the catalog answers "Invalid profileArn." without one: the stored
+-- profile, or the shared Builder ID profile, is the last target.
+local function catalog_targets(credential)
+  local region = runtime_region(credential)
+  local targets = { { url = "https://q." .. region .. ".amazonaws.com/ListAvailableModels" } }
+  if region ~= "us-east-1" then
+    targets[#targets + 1] = { url = "https://q.us-east-1.amazonaws.com/ListAvailableModels" }
+  end
+  local arn = profile_arn_for(credential)
+  if arn then
+    targets[#targets + 1] = { url = targets[1].url, arn = arn }
+  end
+  return targets
 end
 
-local function decoder_text(state, kind, text)
-  if text == "" then return end
-  if kind == "content" and text:match("%S") then state.has_output = true end
-  state.sink(kind, text)
-end
-
--- Every call gets its own index: OpenAI clients and the router's Anthropic
--- and Google writers merge stream deltas that share one.
-local function flush_builder(state, id)
-  local b = state.builders[id]
-  if b == nil or b.name == "" then return end
-  local args = b.args:match("^%s*(.-)%s*$")
-  if args == "" then args = "{}" end
-  state.sink("tool", {
-    index = state.tool_count,
-    id = id,
-    type = "function",
-    ["function"] = { name = b.name, arguments = args },
+local function catalog_get(ctx, credential, target)
+  local query = { origin = "AI_EDITOR", profileArn = target.arn }
+  return ctx.http:get(target.url, {
+    bearer = credential.data.access_token,
+    headers = { accept = "application/json", ["user-agent"] = USER_AGENT },
+    query = query,
+    timeout = "20s",
   })
-  state.tool_count = state.tool_count + 1
-  state.has_output = true
-  state.builders[id] = nil
-  if state.open_tool_id == id then state.open_tool_id = nil end
 end
 
-local function decode_frame(state, frame)
-  if state.exception then return end
-  -- A 200 stream can still end in an AWS exception frame (throttling, a
-  -- mid-stream fault). It replaces the reply, so it must not pass as one.
-  local message_type = frame.headers[":message-type"]
-  if message_type ~= nil and message_type ~= "event" then
-    local p = frame.payload
-    local message = frame.headers[":error-message"] or p.message or p.Message or p.raw or ""
-    state.exception = {
-      kind = frame.headers[":exception-type"] or frame.headers[":error-code"] or message_type,
-      message = tostring(message),
-    }
-    return
+-- AWS answers an expired or revoked bearer token with 403 as often as 401.
+local function token_rejected(response)
+  if response.status == 401 then
+    return true
   end
-  local etype = frame.headers[":event-type"]
-  local p = frame.payload
-  if etype == "assistantResponseEvent" or etype == "codeEvent" then
-    local content = p.content
-    if type(content) ~= "string" or content == "" then return end
-    if not state.split then return decoder_text(state, "content", content) end
-    local content_parts, reasoning_parts = {}, {}
-    split_thinking(state.think_state, content, content_parts, reasoning_parts)
-    decoder_text(state, "content", join_parts(content_parts))
-    decoder_text(state, "reasoning", join_parts(reasoning_parts))
-  elseif etype == "reasoningContentEvent" then
-    decoder_text(state, "reasoning", reasoning_text(p))
-  elseif etype == "metricsEvent" then
-    local m = p.metricsEvent or p
-    local input_tokens = tonumber(m.inputTokens) or 0
-    local output_tokens = tonumber(m.outputTokens) or 0
-    if input_tokens > 0 or output_tokens > 0 then
-      state.usage = {
-        prompt_tokens = input_tokens,
-        completion_tokens = output_tokens,
-        total_tokens = input_tokens + output_tokens,
-      }
-    end
-  elseif etype == "metadataEvent" then
-    if type(p.stopReason) == "string" then state.stop_reason = p.stopReason end
-  elseif etype == "toolUseEvent" then
-    local id = p.toolUseId or ""
-    if id == "" then id = state.open_tool_id or ("call_" .. llm_router.random_hex(12)) end
-    local b = state.builders[id]
-    if b == nil then
-      b = { name = "", args = "" }
-      state.builders[id] = b
-      table.insert(state.order, id)
-    end
-    state.open_tool_id = id
-    if type(p.name) == "string" and p.name ~= "" then b.name = p.name end
-    local is_string_input = false
-    if p.input ~= nil then
-      if type(p.input) == "string" then
-        b.args = b.args .. p.input
-        is_string_input = true
+  local lower = string.lower(response.body or "")
+  return response.status == 403
+    and (lower:find("invalid token", 1, true) ~= nil or lower:find("bearer token", 1, true) ~= nil
+      or lower:find("expired", 1, true) ~= nil)
+end
+
+-- The catalog of one account: cards, or nil plus the last status seen and
+-- its detail. An expired token is refreshed once.
+local function account_catalog(ctx, credential)
+  local last_status, detail = nil, nil
+  local refreshed = false
+  for _, target in ipairs(catalog_targets(credential)) do
+    local response, failure = errors.try(catalog_get, ctx, credential, target)
+    if failure == nil and token_rejected(response) and not refreshed then
+      refreshed = true
+      local _, refresh_failure = errors.try(function()
+        credential:refresh()
+      end)
+      if refresh_failure then
+        ctx.log:warn("token refresh fails", { credential_id = credential.id, detail = refresh_failure.message })
       else
-        b.args = json.encode(p.input)
+        response, failure = errors.try(catalog_get, ctx, credential, target)
       end
     end
-    if p.stop == true or (not is_string_input and p.input ~= nil and b.name ~= "") then flush_builder(state, id) end
+    if failure then
+      last_status = failure.message
+    elseif response.ok then
+      local cards = cards_of(errors.try(function()
+        return response:json()
+      end))
+      if cards then
+        return cards
+      end
+      last_status = "unreadable catalog"
+    else
+      last_status, detail = response.status, (response.body or ""):sub(1, 300)
+    end
   end
+  return nil, last_status, detail
 end
 
--- Flushes a held thinking tag fragment and any tool call whose stop flag
--- never came, then returns the OpenAI finish reason.
-local function finish_decoder(state)
-  if state.exception then return "stop" end
-  local pending = state.think_state.pending
-  state.think_state.pending = ""
-  if pending ~= "" then decoder_text(state, state.think_state.thinkingMode and "reasoning" or "content", pending) end
-  for _, id in ipairs(state.order) do
-    flush_builder(state, id)
+local function list_models(ctx)
+  local usable = ctx.credentials:usable()
+  for _, credential in ipairs(usable) do
+    if (credential.data.access_token or "") ~= "" then
+      local cards, status, detail = account_catalog(ctx, credential)
+      if cards then
+        return cards
+      end
+      ctx.log:warn("model listing fails", { credential_id = credential.id, status = status, detail = detail })
+    end
   end
-  if state.tool_count > 0 then return "tool_calls" end
-  local reason = state.stop_reason:upper()
-  if reason:find("MAX_TOKENS", 1, true) or reason:find("LENGTH", 1, true) then return "length" end
-  if reason:find("CONTENT_FILTER", 1, true) or reason:find("GUARDRAIL", 1, true) then return "content_filter" end
-  return "stop"
+  if #usable == 0 then
+    return {}
+  end
+  error(errors.upstream("Kiro model discovery failed on every account and region"))
 end
 
--- AWS exception types mapped to the HTTP status map_upstream understands,
--- so an in-stream failure gets the same park and failover as a status one.
-local function exception_status(kind)
-  local lower = tostring(kind):lower()
-  if lower:find("throttl", 1, true) or lower:find("quota", 1, true) then return 429 end
-  if lower:find("validation", 1, true) then return 400 end
-  if lower:find("expiredtoken", 1, true) or lower:find("unauthorized", 1, true) then return 401 end
-  if lower:find("accessdenied", 1, true) then return 403 end
-  return 502
+-- ---------------------------------------------------------------------------
+-- Request transform
+-- ---------------------------------------------------------------------------
+
+-- The upstream model and whether thinking runs. A -thinking suffix enables
+-- thinking; an explicit effort on an allowlisted model does the same.
+local function resolve_model(request)
+  local effort = type(request.reasoning_effort) == "string" and request.reasoning_effort:lower() or ""
+  if effort == "minimal" then
+    effort = "low"
+  end
+  if not EFFORT_BUDGETS[effort] then
+    effort = ""
+  end
+  local model, thinking = request.model, false
+  if model:sub(-9) == "-thinking" then
+    thinking = true
+    model = model:sub(1, -10)
+  elseif effort ~= "" and thinks(model) then
+    thinking = true
+  end
+  if thinking and not thinks(model) then
+    error(errors.invalid_request("model " .. request.model .. " does not support thinking on Kiro", { param = "model" }))
+  end
+  if thinking and effort == "" then
+    effort = "high"
+  end
+  return model, thinking, effort
 end
 
-local EMPTY_RESPONSE_ERROR = { message = "kiro returned an empty response", code = "server_error", status = 502 }
-
--- ── Request transform ──
-
--- Plain-text view of a chat message. Content arrives either as a string
--- or as an array of content parts (multimodal/tool messages).
-local function message_text(m)
-  local content = m.content
-  if type(content) == "string" then return content end
-  if type(content) ~= "table" then return "" end
+-- Plain-text view of a chat message.
+local function message_text(message)
+  local content = message.content
+  if type(content) == "string" then
+    return content
+  end
   local parts = {}
-  for _, p in ipairs(content) do
-    if type(p) == "string" then
-      if p ~= "" then table.insert(parts, p) end
-    elseif type(p) == "table" and type(p.text) == "string" and p.text ~= "" then
-      table.insert(parts, p.text)
+  for _, part in ipairs(type(content) == "table" and content or {}) do
+    if type(part.text) == "string" and part.text ~= "" then
+      parts[#parts + 1] = part.text
     end
   end
   return table.concat(parts, "\n")
 end
 
-local function invalid_request(message) return { message = message, code = "invalid_request_error", status = 400 } end
-
-local IMAGE_FORMATS = { ["image/png"] = "png", ["image/jpeg"] = "jpeg", ["image/jpg"] = "jpeg", ["image/gif"] = "gif", ["image/webp"] = "webp" }
+local IMAGE_FORMATS =
+  { ["image/png"] = "png", ["image/jpeg"] = "jpeg", ["image/jpg"] = "jpeg", ["image/gif"] = "gif", ["image/webp"] = "webp" }
 
 -- Image parts of a user message as Kiro images. Kiro takes inline base64
 -- only, so remote URLs are refused instead of being dropped silently.
-local function message_images(m)
-  local out = {}
-  if type(m.content) ~= "table" then return out, nil end
-  for _, p in ipairs(m.content) do
-    if type(p) == "table" and (p.type == "image_url" or p.image_url ~= nil) then
-      local url = p.image_url
-      if type(url) == "table" then url = url.url end
-      if type(url) ~= "string" then return nil, invalid_request("image_url part has no url") end
+local function message_images(message)
+  local images = {}
+  for _, part in ipairs(type(message.content) == "table" and message.content or {}) do
+    if part.type == "image_url" then
+      local url = part.image_url and part.image_url.url or ""
       local mime, data = url:match("^data:([^;,]+);base64,(.+)$")
-      if not mime then return nil, invalid_request("kiro accepts images only as base64 data URLs") end
+      if not mime then
+        error(errors.invalid_request("Kiro accepts images only as base64 data URLs"))
+      end
       local format = IMAGE_FORMATS[mime:lower()]
-      if not format then return nil, invalid_request("unsupported image type: " .. mime) end
-      table.insert(out, { format = format, source = { bytes = data } })
+      if not format then
+        error(errors.invalid_request("unsupported image type: " .. mime))
+      end
+      images[#images + 1] = { format = format, source = { bytes = data } }
     end
   end
-  return out, nil
+  return images
 end
 
 -- Bedrock rejects a tool schema whose required field is not an array of
--- property names. An empty Lua table encodes as a JSON object, so an empty
--- required list is omitted instead of transmitted.
-local function check_required(name, index, required)
-  if required == nil then return nil end
-  if type(required) ~= "table" then
-    return invalid_request(
-      "tool '" .. name .. "' at index " .. tostring(index) .. " has invalid required field: array expected"
-    )
-  end
-  if next(required) == nil then return nil end
-  local count = 0
-  for key, value in pairs(required) do
-    if type(key) ~= "number" or type(value) ~= "string" then
-      return invalid_request(
-        "tool '" .. name .. "' at index " .. tostring(index) .. " has invalid required field: array expected"
-      )
-    end
-    count = count + 1
-  end
-  for position = 1, count do
-    if type(required[position]) ~= "string" then
-      return invalid_request(
-        "tool '" .. name .. "' at index " .. tostring(index) .. " has invalid required field: array expected"
-      )
-    end
-  end
-  return nil
-end
-
-local function without_empty_required(schema)
-  if schema.required == nil then return schema end
-  if next(schema.required) ~= nil then return schema end
-  local copy = {}
-  for key, value in pairs(schema) do
-    if key ~= "required" then copy[key] = value end
-  end
-  return copy
-end
-
-local function build_tool_specs(tools)
-  local specs = {}
+-- property names, and an empty Lua table encodes as a JSON object: an empty
+-- required list is omitted.
+local function tool_specifications(tools)
+  local specifications = {}
   for position, tool in ipairs(tools or {}) do
-    local index = position - 1
-    local name = tool.name or ""
-    local desc = tool.description or ""
-    local schema = tool.parameters
-    if tool["function"] then
-      if tool["function"].name and tool["function"].name ~= "" then name = tool["function"].name end
-      if tool["function"].description and tool["function"].description ~= "" then desc = tool["function"].description end
-      if tool["function"].parameters then schema = tool["function"].parameters end
-    end
+    local fn = tool["function"] or {}
+    local name = fn.name or ""
     if name ~= "" then
-      if desc == "" then desc = "Tool: " .. name end
-      if schema == nil then schema = { type = "object", properties = {} } end
-      if type(schema) ~= "table" then
-        return nil,
-          invalid_request(
-            "tool '" .. name .. "' at index " .. tostring(index) .. " has invalid parameters: object expected"
+      local schema = fn.parameters or { type = "object", properties = json.object() }
+      local required = schema.required
+      if required ~= nil then
+        local valid = type(required) == "table"
+        for key, value in pairs(valid and required or {}) do
+          if type(key) ~= "number" or type(value) ~= "string" then
+            valid = false
+          end
+        end
+        if not valid then
+          error(
+            errors.invalid_request(
+              "tool '" .. name .. "' at index " .. tostring(position - 1) .. " has invalid required field: array expected",
+              { param = "tools" }
+            )
           )
+        end
+        if next(required) == nil then
+          local copy = {}
+          for key, value in pairs(schema) do
+            if key ~= "required" then
+              copy[key] = value
+            end
+          end
+          schema = copy
+        end
       end
-      local validation_error = check_required(name, index, schema.required)
-      if validation_error then return nil, validation_error end
-      schema = without_empty_required(schema)
-      table.insert(
-        specs,
-        {
-          toolSpecification = {
-            name = name,
-            description = desc,
-            inputSchema = { json = schema },
-            strict = true,
-          },
-        }
-      )
+      specifications[#specifications + 1] = {
+        toolSpecification = {
+          name = name,
+          description = (fn.description or "") ~= "" and fn.description or ("Tool: " .. name),
+          inputSchema = { json = schema },
+          strict = true,
+        },
+      }
     end
   end
-  return specs, nil
+  return specifications
 end
 
+-- Returns history, current message.
 local function convert_messages(messages, tools, model)
   local history = {}
   local current_role = nil
-  local user_parts = {}
-  local user_images = {}
-  local assistant_parts = {}
-  local tool_results = {}
-  local tool_specifications = nil
-  if #tools > 0 then
-    local specifications, specification_error = build_tool_specs(tools)
-    if specification_error then return nil, nil, specification_error end
-    tool_specifications = specifications
-  end
+  local user_parts, user_images, assistant_parts, tool_results = {}, {}, {}, {}
+  local specifications = #tools > 0 and tool_specifications(tools) or nil
 
   local function flush_user()
-    local content = table.concat(user_parts, "\n\n"):match("^%s*(.-)%s*$")
+    local content = trim(table.concat(user_parts, "\n\n"))
     if content == "" and #tool_results == 0 and #user_images == 0 then
       user_parts = {}
       return
     end
-    local msg = { content = content, modelId = model }
-    if msg.content == "" then msg.content = (#user_images > 0) and "(image attached)" or "continue" end
-    if #user_images > 0 then msg.images = user_images end
-    if #tool_results > 0 then msg.userInputMessageContext = { toolResults = tool_results } end
-    if #tools > 0 and #history == 0 then
-      msg.userInputMessageContext = msg.userInputMessageContext or {}
-      msg.userInputMessageContext.tools = tool_specifications
+    local message = { content = content, modelId = model }
+    if message.content == "" then
+      message.content = (#user_images > 0) and "(image attached)" or "continue"
     end
-    table.insert(history, { userInputMessage = msg })
-    user_parts = {}
-    user_images = {}
-    tool_results = {}
+    if #user_images > 0 then
+      message.images = user_images
+    end
+    if #tool_results > 0 then
+      message.userInputMessageContext = { toolResults = tool_results }
+    end
+    history[#history + 1] = { userInputMessage = message }
+    user_parts, user_images, tool_results = {}, {}, {}
   end
 
   local function flush_assistant()
-    local content = table.concat(assistant_parts, "\n\n"):match("^%s*(.-)%s*$")
-    if content == "" then content = "..." end
-    table.insert(history, { assistantResponseMessage = { content = content } })
+    local content = trim(table.concat(assistant_parts, "\n\n"))
+    history[#history + 1] = { assistantResponseMessage = { content = content ~= "" and content or "..." } }
     assistant_parts = {}
   end
 
-  for _, m in ipairs(messages or {}) do
-    local role = "user"
-    if m.role == "assistant" then role = "assistant" end
+  for _, message in ipairs(messages) do
+    local role = message.role == "assistant" and "assistant" or "user"
     if current_role and current_role ~= role then
       if current_role == "user" then
         flush_user()
@@ -681,16 +484,19 @@ local function convert_messages(messages, tools, model)
     end
     current_role = role
     if role == "assistant" then
-      local text = message_text(m):match("^%s*(.-)%s*$")
-      if text ~= "" then table.insert(assistant_parts, text) end
+      local text = trim(message_text(message))
+      if text ~= "" then
+        assistant_parts[#assistant_parts + 1] = text
+      end
       local uses = {}
-      for _, tc in ipairs(m.tool_calls or {}) do
-        local name = tc["function"] and tc["function"].name or ""
-        if name ~= "" then
-          local args = tc["function"].arguments or "{}"
-          local ok, parsed = pcall(json.decode, args)
-          if not ok or type(parsed) ~= "table" then parsed = {} end
-          table.insert(uses, { toolUseId = tc.id or "", name = name, input = parsed })
+      for _, tool_call in ipairs(message.tool_calls or {}) do
+        local fn = tool_call["function"] or {}
+        if (fn.name or "") ~= "" then
+          local decoded, input = pcall(json.decode, fn.arguments or "{}")
+          if not decoded or type(input) ~= "table" then
+            input = json.object()
+          end
+          uses[#uses + 1] = { toolUseId = tool_call.id or "", name = fn.name, input = input }
         end
       end
       if #uses > 0 then
@@ -698,18 +504,16 @@ local function convert_messages(messages, tools, model)
         history[#history].assistantResponseMessage.toolUses = uses
         current_role = nil
       end
+    elseif message.role == "tool" then
+      tool_results[#tool_results + 1] =
+        { toolUseId = message.tool_call_id or "", status = "success", content = { { text = message_text(message) } } }
     else
-      if m.role == "tool" then
-        table.insert(
-          tool_results,
-          { toolUseId = m.tool_call_id or "", status = "success", content = { { text = message_text(m) } } }
-        )
-      else
-        local text = message_text(m):match("^%s*(.-)%s*$")
-        if text ~= "" then table.insert(user_parts, text) end
-        local images, image_error = message_images(m)
-        if image_error then return nil, nil, image_error end
-        for _, image in ipairs(images) do table.insert(user_images, image) end
+      local text = trim(message_text(message))
+      if text ~= "" then
+        user_parts[#user_parts + 1] = text
+      end
+      for _, image in ipairs(message_images(message)) do
+        user_images[#user_images + 1] = image
       end
     end
   end
@@ -721,81 +525,65 @@ local function convert_messages(messages, tools, model)
 
   local current = nil
   if #history > 0 and history[#history].userInputMessage then
-    current = history[#history].userInputMessage
-    table.remove(history)
+    current = table.remove(history).userInputMessage
   end
-  if current == nil or current.content == "" then current = { content = "continue", modelId = model } end
-  if current.modelId == nil or current.modelId == "" then current.modelId = model end
-  if #tools > 0 then
+  if current == nil or current.content == "" then
+    current = { content = "continue", modelId = model }
+  end
+  -- Tool specifications ride on the current message only.
+  if specifications then
     current.userInputMessageContext = current.userInputMessageContext or {}
-    if current.userInputMessageContext.tools == nil then
-      current.userInputMessageContext.tools = tool_specifications
-    end
+    current.userInputMessageContext.tools = specifications
   end
-  for _, entry in ipairs(history) do
-    local e = entry.userInputMessage
-    if e and e.userInputMessageContext then
-      e.userInputMessageContext.tools = nil
-      if e.userInputMessageContext.toolResults == nil then e.userInputMessageContext = nil end
-    end
-    if e and (e.modelId == nil or e.modelId == "") then e.modelId = model end
-  end
-  return history, current, nil
+  return history, current
 end
 
-local function conversation_id(history, current_content)
-  local seed = current_content or ""
-  if
-    #history > 0
-    and history[1].userInputMessage
-    and type(history[1].userInputMessage.content) == "string"
-    and history[1].userInputMessage.content ~= ""
-  then
-    seed = history[1].userInputMessage.content
-  end
-  if #seed > 4000 then seed = seed:sub(1, 4000) end
-  return llm_router.uuid_v5(CONVERSATION_NS, seed)
-end
-
-local function build_payload(request, model, thinking, effort)
-  local history, current, conversion_error = convert_messages(request.messages, request.tools or {}, model)
-  if conversion_error then return nil, conversion_error end
-  if current.content == "" then current.content = "continue" end
-  current.content = "[Context: Current time is " .. os.date("!%Y-%m-%dT%H:%M:%SZ") .. "]\n\n" .. current.content
+local function build_payload(ctx, request, model, thinking, effort)
+  local history, current = convert_messages(request.messages, request.tools or {}, model)
+  current.content = "[Context: Current time is "
+    .. time.format(time.now(), "2006-01-02T15:04:05Z")
+    .. "]\n\n"
+    .. current.content
   if thinking then
-    if effort == "" then effort = "high" end
-    current.content = "<thinking_mode>enabled</thinking_mode>"
-      .. "<max_thinking_length>"
-      .. tostring(EFFORT_BUDGETS[effort] or EFFORT_BUDGETS.high)
-      .. "</max_thinking_length>"
-      .. "\n\n"
+    current.content = "<thinking_mode>enabled</thinking_mode><max_thinking_length>"
+      .. tostring(EFFORT_BUDGETS[effort])
+      .. "</max_thinking_length>\n\n"
       .. current.content
   end
   current.origin = "AI_EDITOR"
-  local active_conversation_id = request.session_id
-  if type(active_conversation_id) ~= "string" or active_conversation_id == "" then
-    active_conversation_id = conversation_id(history, current.content)
+  local conversation_id = ctx.session and ctx.session.id or nil
+  if (conversation_id or "") == "" then
+    local seed = current.content
+    local first = history[1] and history[1].userInputMessage
+    if first and type(first.content) == "string" and first.content ~= "" then
+      seed = first.content
+    end
+    conversation_id = crypto.uuid5(CONVERSATION_NAMESPACE, seed:sub(1, 4000))
   end
   local state = {
     chatTriggerType = "MANUAL",
-    conversationId = active_conversation_id,
+    conversationId = conversation_id,
     currentMessage = { userInputMessage = current },
   }
-  if #history > 0 then state.history = history end
+  if #history > 0 then
+    state.history = history
+  end
   local payload = { conversationState = state }
-  if
-    (request.max_tokens and request.max_tokens > 0)
-    or ((request.temperature and request.temperature > 0) and not thinking)
-    or ((request.top_p and request.top_p > 0) and not thinking)
-  then
-    payload.inferenceConfig = {}
-    if request.max_tokens and request.max_tokens > 0 then payload.inferenceConfig.maxTokens = request.max_tokens end
-    if not thinking then
-      if request.temperature and request.temperature > 0 then
-        payload.inferenceConfig.temperature = request.temperature
-      end
-      if request.top_p and request.top_p > 0 then payload.inferenceConfig.topP = request.top_p end
+  local inference = {}
+  local max_tokens = request.max_completion_tokens or request.max_tokens
+  if type(max_tokens) == "number" and max_tokens > 0 then
+    inference.maxTokens = max_tokens
+  end
+  if not thinking then
+    if type(request.temperature) == "number" and request.temperature > 0 then
+      inference.temperature = request.temperature
     end
+    if type(request.top_p) == "number" and request.top_p > 0 then
+      inference.topP = request.top_p
+    end
+  end
+  if next(inference) ~= nil then
+    payload.inferenceConfig = inference
   end
   if thinking then
     if NATIVE_REASONING_MODELS[model] then
@@ -807,1001 +595,621 @@ local function build_payload(request, model, thinking, effort)
       }
     end
   end
-  return payload, nil
+  return payload
 end
 
 local function generate_headers(credential)
-  local token = ""
-  if credential and credential.data then token = credential.data.access_token or "" end
   return {
-    ["Authorization"] = "Bearer " .. token,
-    ["Content-Type"] = "application/json",
-    ["Accept"] = "application/vnd.amazon.eventstream",
-    ["X-Amz-Target"] = "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
-    ["User-Agent"] = USER_AGENT,
-    ["X-Amz-User-Agent"] = AMZ_USER_AGENT,
-    ["Amz-Sdk-Request"] = "attempt=1; max=3",
-    ["Amz-Sdk-Invocation-Id"] = llm_router.random_hex(16),
+    authorization = "Bearer " .. tostring(credential.data.access_token or ""),
+    accept = "application/vnd.amazon.eventstream",
+    ["x-amz-target"] = "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
+    ["user-agent"] = USER_AGENT,
+    ["x-amz-user-agent"] = USER_AGENT,
+    ["amz-sdk-request"] = "attempt=1; max=3",
+    ["amz-sdk-invocation-id"] = crypto.uuid(),
     ["x-amzn-bedrock-cache-control"] = "enable",
     ["anthropic-beta"] = "prompt-caching-2024-07-31",
   }
 end
 
--- ── OAuth device flow (auth wizard) ──
-
-local function method_page(error_text)
-  local nodes = {}
-  if error_text and error_text ~= "" then
-    table.insert(nodes, { type = "banner", variant = "error", text = error_text })
-  end
-  table.insert(
-    nodes,
-    {
-      type = "section",
-      title = "kiro.sign_in",
-      subtitle = "kiro.method_subtitle",
-      content = {
-        {
-          type = "select",
-          name = "device_method",
-          label = "misc.method",
-          options = { "builder-id", "idc" },
-          option_labels = { ["builder-id"] = "AWS Builder ID", ["idc"] = "IAM Identity Center" },
-          value = "builder-id",
-        },
-        { type = "button", text = "misc.continue", form_action = "pick_method" },
-      },
-    }
-  )
-  return { render = nodes }
-end
-
-local function region_page(error_text, region, start_url)
-  local nodes = {}
-  if error_text and error_text ~= "" then
-    table.insert(nodes, { type = "banner", variant = "error", text = error_text })
-  end
-  table.insert(
-    nodes,
-    {
-      type = "section",
-      title = "kiro.sign_in",
-      subtitle = "kiro.idc_subtitle",
-      content = {
-        {
-          type = "grid",
-          columns = 2,
-          content = {
-            { type = "input", name = "region", label = "misc.region", value = region or DEFAULT_REGION },
-            { type = "input", name = "start_url", label = "misc.start_url", value = start_url or BUILDER_START_URL },
-          },
-        },
-        { type = "button", text = "kiro.start_device", form_action = "start_device" },
-        { type = "button", text = "misc.back", form_action = "restart" },
-      },
-    }
-  )
-  return { render = nodes }
-end
-
-local function builder_page()
-  local nodes = {
-    {
-      type = "section",
-      title = "kiro.sign_in",
-      subtitle = "kiro.builder_subtitle",
-      content = {
-        { type = "button", text = "kiro.start_device", form_action = "start_device" },
-        { type = "button", text = "misc.back", form_action = "restart" },
-      },
-    },
-  }
-  return { render = nodes }
-end
-
-local function start_page(error_text, region, start_url, method)
-  if method == "idc" then return region_page(error_text, region, start_url) end
-  return method_page(error_text)
-end
-
-local function device_page(message_text, state)
-  local nodes = {}
-  if message_text and message_text ~= "" then
-    table.insert(nodes, { type = "banner", variant = "info", text = message_text })
-  end
-  table.insert(
-    nodes,
-    {
-      type = "section",
-      title = "kiro.complete_title",
-      subtitle = "kiro.complete_subtitle",
-      content = {
-        { type = "code", text = state.user_code or "", label = "kiro.device_code" },
-        {
-          type = "link",
-          text = "kiro.open_verify",
-          url = state.verification_uri_complete or state.verification_uri or "",
-        },
-        { type = "button", text = "kiro.check_auth", form_action = "poll_device" },
-        { type = "button", text = "kiro.start_over", form_action = "restart" },
-      },
-    }
-  )
-  return { render = nodes }
-end
-
-local function flow_scope(flow_id) return "auth_flow:" .. flow_id end
-
-local function token_of(data)
-  if type(data) ~= "table" then return "" end
-  return data.access_token or ""
-end
-
--- Dead-key bench: shared disable when automation is on (visible in the
--- dashboard, global to every path), unified cooldown park otherwise.
-local function bench(ctx, cred_id, reason, wait_secs)
-  if wait_secs == nil or wait_secs < 1 then wait_secs = 300 end
-  local cfg = ctx.provider_config or {}
-  if cfg.disable_failed_credentials == true then
-    llm_router.credentials.disable(cred_id, reason)
-  else
-    llm_router.credentials.park(cred_id, wait_secs, reason)
-  end
-end
-
--- Kiro's 429 (AWS ThrottlingException) carries no Retry-After in practice:
--- the AWS SDK itself logs retry_after=None and backs off client-side. A
--- numeric header is still honoured if one ever appears. The default is a tiny
--- park that only exists so a fallback does not hit the same account again
--- within the same moment.
-local DEFAULT_RATE_LIMIT_PARK_SECS = 5
-local function retry_after_secs(resp)
-  local headers = resp.headers or {}
-  local n = tonumber(headers["retry-after"] or headers["retry_after"])
-  if n ~= nil and n > 0 then return math.floor(n) end
-  return DEFAULT_RATE_LIMIT_PARK_SECS
-end
-
-local MAX_EXIT_ATTEMPTS = 3
-
--- One request through the provider's configured proxy policy, for every call
--- that is not generation. A 403 (egress block), a 5xx or a transport fault
--- on one exit moves on to the next; a direct provider yields one attempt.
-local function pooled_request(client, request)
-  local resp, err
-  for _ = 1, MAX_EXIT_ATTEMPTS do
-    resp, err = client:request(request)
-    if err == nil and resp.status ~= 403 and resp.status < 500 then break end
-    if not client:rotate_proxy() then break end
-  end
-  return resp, err
-end
-
--- Kiro status mapping: 429 quota wording parks the OAuth account, other
--- outcomes move on. Returns "proxy" (next exit, same credential), "cred"
--- (next credential) or "done" (terminal, return at once).
--- Remembers that some account is parked for `kind` ("rate_limit" | "quota")
--- until now+secs. Keeps the later expiry when several accounts report.
-local function note_state(kind, secs)
-  local until_ts = os.time() + secs
-  local ok, cur = pcall(llm_router.storage.get, STATE_SCOPE, kind)
-  if ok and type(cur) == "table" and tonumber(cur.until_ts) and tonumber(cur.until_ts) >= until_ts then return end
-  pcall(llm_router.storage.set, STATE_SCOPE, kind, { until_ts = until_ts }, { ttl = secs })
-end
-
-local function has_state(kind)
-  local ok, v = pcall(llm_router.storage.get, STATE_SCOPE, kind)
-  return ok and v ~= nil
-end
-
--- Parks an account whose quota is spent: at least a week, longer when the
--- upstream asks for more.
-local function park_quota(cred_id, resp)
-  local secs = math.min(math.max(QUOTA_PARK_SECS, retry_after_secs(resp)), MAX_PARK_SECS)
-  llm_router.credentials.park(cred_id, secs, "kiro quota exhausted")
-  note_state("quota", secs)
-end
-
--- Error returned when every attempt failed. Parked accounts are invisible
--- to credentials.list(), so the last error alone can name a dead account
--- (quota) while another one only needs a minute. A retriable rate limit
--- wins over a quota error; an empty rotation reports what the markers say.
-local function final_error(last_err)
-  local code = last_err and last_err.code
-  if last_err == nil or code == "insufficient_quota" then
-    if has_state("rate_limit") then
-      return { message = "kiro rate limited", code = "rate_limit", status = 429 }
-    end
-  end
-  if last_err ~= nil then return last_err end
-  if has_state("quota") then
-    return { message = "kiro quota exhausted on every account", code = "insufficient_quota", status = 429 }
-  end
-  return { message = "all kiro credentials exhausted", code = "server_error" }
-end
+-- ---------------------------------------------------------------------------
+-- Upstream failures
+-- ---------------------------------------------------------------------------
 
 -- Short readable reason from an upstream error body ({message, reason} JSON
 -- or raw text), so a rejected request says why instead of only its status.
 local function upstream_detail(body)
   body = tostring(body or "")
   local text = ""
-  local ok, parsed = pcall(json.decode, body)
-  if ok and type(parsed) == "table" then
-    local msg = type(parsed.message) == "string" and parsed.message or ""
-    local reason = type(parsed.reason) == "string" and parsed.reason or ""
-    text = msg
-    if reason ~= "" then text = (text ~= "" and (text .. " ") or "") .. "[" .. reason .. "]" end
+  local decoded, parsed = pcall(json.decode, body)
+  if decoded and type(parsed) == "table" then
+    text = type(parsed.message) == "string" and parsed.message or ""
+    if type(parsed.reason) == "string" and parsed.reason ~= "" then
+      text = (text ~= "" and (text .. " ") or "") .. "[" .. parsed.reason .. "]"
+    end
   end
-  if text == "" then text = body end
+  if text == "" then
+    text = body
+  end
   text = text:gsub("%s+", " ")
-  if #text > 300 then text = text:sub(1, 300) .. "..." end
+  if #text > 300 then
+    text = text:sub(1, 300) .. "..."
+  end
   return text
 end
 
-local function map_upstream(ctx, resp, cred_id)
-  if resp.status == 401 then
-    bench(ctx, cred_id, "kiro rejected the access token", 300)
-    llm_router.log("warn", "access token rejected", { status = 401, code = "authentication_error", cred_id = cred_id })
-    return "cred", { message = "kiro rejected the access token", code = "authentication_error", status = 401 }
-  end
-  if resp.status == 402 then
-    park_quota(cred_id, resp)
-    llm_router.log("warn", "quota exhausted", { status = 402, code = "insufficient_quota", cred_id = cred_id })
-    return "cred", { message = "kiro quota exhausted", code = "insufficient_quota", status = 402 }
-  end
-  if resp.status == 429 then
-    local lower = string.lower(tostring(resp.body or ""))
-    -- Monthly-limit 429s read "Maximum ... reached for this month" and never
-    -- say "quota"; the short-window throttle says "Too many requests".
-    if
-      string.find(lower, "quota", 1, true)
-      or string.find(lower, "this month", 1, true)
-      or string.find(lower, "monthly", 1, true)
-    then
-      park_quota(cred_id, resp)
-      llm_router.log("warn", "quota exhausted", { status = 429, code = "insufficient_quota", cred_id = cred_id })
-      return "cred", { message = "kiro quota exhausted", code = "insufficient_quota", status = 429 }
-    end
-    local secs = retry_after_secs(resp)
-    llm_router.credentials.park(cred_id, secs, "kiro rate limited")
-    note_state("rate_limit", secs)
-    llm_router.log("info", "rate limited", { status = 429, code = "rate_limit", cred_id = cred_id, wait = secs })
-    return "cred", { message = "kiro rate limited", code = "rate_limit", status = 429 }
-  end
-  if resp.status == 400 or resp.status == 404 then
-    local raw = tostring(resp.body or "")
-    llm_router.log("debug", "upstream body", { status = resp.status, body = raw:sub(1, 1000) })
-    local detail = upstream_detail(raw)
-    -- Kiro answers an oversized conversation with a 400 naming
-    -- CONTENT_LENGTH_EXCEEDS_THRESHOLD ("input is too long"). The OpenAI
-    -- code lets clients compact and retry instead of treating it as a bug.
-    local upper = raw:upper()
-    local code = "invalid_request_error"
-    if upper:find("CONTENT_LENGTH_EXCEEDS_THRESHOLD", 1, true) or upper:find("TOO LONG", 1, true) then
-      code = "context_length_exceeded"
-    end
-    local message = "kiro rejected the request with status " .. tostring(resp.status)
-    if detail ~= "" then message = message .. ": " .. detail end
-    local log_keys = { status = resp.status, code = code, cred_id = cred_id }
-    if detail ~= "" then log_keys.detail = detail end
-    llm_router.log("warn", "request rejected", log_keys)
-    return "done", { message = message, code = code, status = resp.status }
-  end
-  llm_router.log("debug", "unexpected status", { status = resp.status, code = "server_error", cred_id = cred_id })
-  local message = "kiro returned status " .. tostring(resp.status)
-  local detail = upstream_detail(resp.body)
-  if detail ~= "" then message = message .. ": " .. detail end
-  return "proxy", { message = message, code = "server_error", status = resp.status }
+local function quota_wait(response)
+  local wait = response and tonumber(response:header("retry-after")) or nil
+  return math.min(math.max(QUOTA_PARK_SECONDS, wait or 0), MAX_PARK_SECONDS)
 end
 
--- Expiry check moved out of needs_refresh: true when the token needs a
--- refresh attempt. Pasted tokens without expiry metadata only qualify when
--- the device flow stored OIDC client credentials.
-local function is_token_stale(data)
-  data = data or {}
-  if not data.refresh_token or data.refresh_token == "" then return false end
-  if not data.access_token or data.access_token == "" then return true end
-  if not data.expires_at or data.expires_at == "" then return (data.client_id or "") ~= "" end
-  local now = os.time()
-  local exp = nil
-  local y, mo, d, h, mi, s = data.expires_at:match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
-  if y then
-    exp = os.time({
-      year = tonumber(y),
-      month = tonumber(mo),
-      day = tonumber(d),
-      hour = tonumber(h),
-      min = tonumber(mi),
-      sec = tonumber(s),
-    })
-  else
-    exp = tonumber(data.expires_at)
-  end
-  if exp == nil then return false end
-  return (exp - now) <= 300
-end
-
--- OIDC refresh moved out of refresh_credential: returns the merged data
--- map on success, nil on any failure (the next tick retries).
-local function do_refresh(ctx, data)
-  local region = data.region
-  if not region or region == "" then region = DEFAULT_REGION end
-  local client = llm_router.http_client({})
-  local resp, err = pooled_request(client, {
-    method = "POST",
-    url = oidc_url(region, "token"),
-    headers = { ["Content-Type"] = "application/json", ["Accept"] = "application/json" },
-    body = json.encode({
-      clientId = data.client_id or "",
-      clientSecret = data.client_secret or "",
-      refreshToken = data.refresh_token or "",
-      grantType = "refresh_token",
-    }),
+local function quota_verdict(try, response)
+  return try:cool(quota_wait(response), {
+    reason = "quota exhausted",
+    error = errors.quota("Kiro quota exhausted"),
   })
-  if err then
-    llm_router.log("warn", "token refresh fails", { reason = type(err) == "table" and tostring(err.message) or tostring(err) })
-    return nil
-  end
-  if resp.status ~= 200 then
-    -- Log the OAuth error code only: the refresh response body can echo
-    -- client or token material, so it never reaches the event log.
-    local decoded_ok, decoded = pcall(json.decode, resp.body or "")
-    local oauth_error = decoded_ok and type(decoded) == "table" and (decoded.error or decoded.errorCode) or nil
-    llm_router.log("warn", "token refresh rejected", { status = resp.status, code = oauth_error and tostring(oauth_error) or "unknown" })
-    return nil
-  end
-  local out = json.decode(resp.body)
-  if not out.accessToken or out.accessToken == "" then return nil end
-  local merged = {}
-  for k, v in pairs(data) do
-    merged[k] = v
-  end
-  merged.access_token = out.accessToken
-  if out.refreshToken and out.refreshToken ~= "" then merged.refresh_token = out.refreshToken end
-  if out.expiresIn and out.expiresIn > 0 then
-    merged.expires_at = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time() + out.expiresIn)
-  end
-  return merged
 end
 
--- An exception frame or a plain stop with no text and no tool call is a
--- failed attempt: returns map_upstream's (action, error), or nil when the
--- reply is usable. A length or content filter finish is a real answer even
--- when it carries no text.
-local function decoder_failure(ctx, state, cred_id, finish)
-  if state.exception then
-    local resp = {
-      status = exception_status(state.exception.kind),
-      headers = {},
-      body = json.encode({ message = state.exception.message, reason = state.exception.kind }),
-    }
-    llm_router.log("warn", "stream exception", { cred_id = cred_id, reason = state.exception.kind })
-    return map_upstream(ctx, resp, cred_id)
+local function rate_verdict(try, response)
+  local wait = response and tonumber(response:header("retry-after")) or nil
+  wait = (wait and wait > 0) and math.floor(wait) or RATE_LIMIT_PARK_SECONDS
+  return try:cool(wait, {
+    reason = "rate limited",
+    error = errors.rate_limit("Kiro rate limited", { retry_after = wait }),
+  })
+end
+
+-- Monthly-limit 429s read "Maximum ... reached for this month" and never
+-- say "quota"; the short-window throttle says "Too many requests".
+local function is_quota_text(text)
+  local lower = tostring(text or ""):lower()
+  return lower:find("quota", 1, true) ~= nil
+    or lower:find("this month", 1, true) ~= nil
+    or lower:find("monthly", 1, true) ~= nil
+end
+
+-- Kiro answers an oversized conversation with a 400 naming
+-- CONTENT_LENGTH_EXCEEDS_THRESHOLD ("input is too long"). The context
+-- length code lets clients compact and retry.
+local function rejected(response, try)
+  local body = response.body or ""
+  local upper = body:upper()
+  local message = "Kiro rejected the request with status " .. tostring(response.status) .. ": " .. upstream_detail(body)
+  if upper:find("CONTENT_LENGTH_EXCEEDS_THRESHOLD", 1, true) or upper:find("TOO LONG", 1, true) then
+    return try:fail(errors.context_length(message))
   end
-  if not state.has_output and finish == "stop" then
-    llm_router.log("warn", "empty response", { cred_id = cred_id, reason = state.stop_reason })
-    return "proxy", EMPTY_RESPONSE_ERROR
+  return try:fail(errors.invalid_request(message, { status = response.status }))
+end
+
+local POLICY = attempt.policy {
+  [400] = rejected,
+  [404] = rejected,
+  [402] = function(response, try)
+    return quota_verdict(try, response)
+  end,
+  -- An egress block answers 403 too: only a token signal refreshes.
+  [403] = function(response, try)
+    if token_rejected(response) then
+      return try:refresh()
+    end
+    return try:next_proxy()
+  end,
+  [429] = function(response, try)
+    if is_quota_text(response.body) then
+      return quota_verdict(try, response)
+    end
+    return rate_verdict(try, response)
+  end,
+}
+
+-- The verdict of an AWS exception frame inside a 200 stream, so an in-stream
+-- failure gets the same park and failover as a status one.
+local function exception_verdict(try, kind, message)
+  local lower = tostring(kind):lower()
+  if lower:find("throttl", 1, true) or lower:find("quota", 1, true) then
+    if is_quota_text(message) then
+      return quota_verdict(try, nil)
+    end
+    return rate_verdict(try, nil)
   end
-  return nil
+  if lower:find("validation", 1, true) then
+    return try:fail(errors.invalid_request("Kiro rejected the request: " .. message))
+  end
+  if lower:find("expiredtoken", 1, true) or lower:find("unauthorized", 1, true) then
+    return try:refresh()
+  end
+  if lower:find("accessdenied", 1, true) then
+    return try:next_proxy { reason = "access denied", error = errors.permission("Kiro denied access: " .. message) }
+  end
+  return try:upstream_fault(errors.upstream("Kiro stream failed: " .. kind .. ": " .. message))
+end
+
+-- ---------------------------------------------------------------------------
+-- Response decoding
+-- ---------------------------------------------------------------------------
+
+local THINK_OPEN, THINK_CLOSE = "<thinking>", "</thinking>"
+
+-- Routes content into text or reasoning by <thinking> state. A tag split
+-- across frames is held in pending and completed on the next slice.
+local function thinking_splitter(reply)
+  local splitter = { thinking = false, pending = "" }
+  local function emit(text)
+    if text == "" then
+      return
+    end
+    if splitter.thinking then
+      reply:reasoning(text)
+    else
+      reply:text(text)
+    end
+  end
+  function splitter.add(raw)
+    local text = splitter.pending .. raw
+    splitter.pending = ""
+    while #text > 0 do
+      local tag = splitter.thinking and THINK_CLOSE or THINK_OPEN
+      local start, stop = text:find(tag, 1, true)
+      if not start then
+        local hold = #text + 1
+        for index = math.max(1, #text - #tag + 2), #text do
+          if tag:sub(1, #text - index + 1) == text:sub(index) then
+            hold = index
+            break
+          end
+        end
+        emit(text:sub(1, hold - 1))
+        splitter.pending = text:sub(hold)
+        return
+      end
+      emit(text:sub(1, start - 1))
+      splitter.thinking = not splitter.thinking
+      text = text:sub(stop + 1)
+    end
+  end
+  function splitter.flush()
+    emit(splitter.pending)
+    splitter.pending = ""
+  end
+  return splitter
+end
+
+-- Reasoning trace of a reasoningContentEvent payload: object form ({text}
+-- or {Text}), plain string form, or flat {text}.
+local function reasoning_text(payload)
+  local trace = payload.reasoningText
+  if type(trace) == "table" then
+    return trace.text or trace.Text or ""
+  end
+  if type(trace) == "string" then
+    return trace
+  end
+  return type(payload.text) == "string" and payload.text or ""
 end
 
 -- One retry covers a transient empty reply. A prompt that keeps getting
 -- nothing must not drain every account.
-local MAX_EMPTY_ATTEMPTS = 2
+local MAX_EMPTY_ANSWERS = 2
 
--- Unary Kiro response to an OpenAI completion, or nil plus decoder_failure's
--- action and error.
-local function assemble_completion(ctx, body, thinking, full_model, cred_id)
-  local content, reasoning, tool_calls = {}, {}, {}
-  local state = new_decoder(thinking, function(kind, value)
-    if kind == "content" then
-      table.insert(content, value)
-    elseif kind == "reasoning" then
-      table.insert(reasoning, value)
-    else
-      value.index = nil
-      table.insert(tool_calls, value)
+-- Reads one event stream into reply. Returns a verdict when the stream
+-- carries a failure before any output.
+local function read_stream(response, try, reply, thinking, empty)
+  local splitter = thinking and thinking_splitter(reply) or nil
+  local builders, order, open_tool = {}, {}, nil
+  local has_output, calls, stop_reason = false, 0, ""
+
+  local function flush_tool(id)
+    local builder = builders[id]
+    if builder == nil or builder.name == "" then
+      return
     end
+    local arguments = trim(builder.arguments)
+    reply:tool_call { id = id, name = builder.name, arguments = arguments ~= "" and arguments or "{}" }
+    calls = calls + 1
+    has_output = true
+    builders[id] = nil
+    if open_tool == id then
+      open_tool = nil
+    end
+  end
+
+  for event in response:events("aws-eventstream") do
+    local headers = event.headers
+    local payload = errors.try(function()
+      return event:json()
+    end) or {}
+    local message_type = headers[":message-type"]
+    if message_type ~= nil and message_type ~= "event" then
+      -- A 200 stream can still end in an AWS exception frame (throttling, a
+      -- mid-stream fault). It replaces the answer.
+      local kind = headers[":exception-type"] or headers[":error-code"] or message_type
+      local message = tostring(headers[":error-message"] or payload.message or payload.Message or event.payload or "")
+      if reply.started then
+        error(errors.upstream("Kiro stream failed after output: " .. kind .. ": " .. message))
+      end
+      return exception_verdict(try, kind, message)
+    end
+    local event_type = headers[":event-type"]
+    if event_type == "assistantResponseEvent" or event_type == "codeEvent" then
+      local content = payload.content
+      if type(content) == "string" and content ~= "" then
+        if content:match("%S") then
+          has_output = true
+        end
+        if splitter then
+          splitter.add(content)
+        else
+          reply:text(content)
+        end
+      end
+    elseif event_type == "reasoningContentEvent" then
+      local text = reasoning_text(payload)
+      if text ~= "" then
+        reply:reasoning(text)
+      end
+    elseif event_type == "metricsEvent" then
+      local metrics = payload.metricsEvent or payload
+      local input, output = tonumber(metrics.inputTokens) or 0, tonumber(metrics.outputTokens) or 0
+      if input > 0 or output > 0 then
+        reply:usage { input_tokens = input, output_tokens = output }
+      end
+    elseif event_type == "metadataEvent" then
+      if type(payload.stopReason) == "string" then
+        stop_reason = payload.stopReason
+      end
+    elseif event_type == "toolUseEvent" then
+      local id = payload.toolUseId or ""
+      if id == "" then
+        id = open_tool or ("call_" .. crypto.random(12, "hex"))
+      end
+      local builder = builders[id]
+      if builder == nil then
+        builder = { name = "", arguments = "" }
+        builders[id] = builder
+        order[#order + 1] = id
+      end
+      open_tool = id
+      if type(payload.name) == "string" and payload.name ~= "" then
+        builder.name = payload.name
+      end
+      local streamed = type(payload.input) == "string"
+      if streamed then
+        builder.arguments = builder.arguments .. payload.input
+      elseif payload.input ~= nil then
+        builder.arguments = json.encode(payload.input)
+      end
+      if payload.stop == true or (not streamed and payload.input ~= nil and builder.name ~= "") then
+        flush_tool(id)
+      end
+    end
+  end
+
+  if splitter then
+    splitter.flush()
+  end
+  -- Tool calls whose stop flag never came.
+  for _, id in ipairs(order) do
+    flush_tool(id)
+  end
+  local reason = stop_reason:upper()
+  local finish = "stop"
+  if calls > 0 then
+    finish = "tool_calls"
+  elseif reason:find("MAX_TOKENS", 1, true) or reason:find("LENGTH", 1, true) then
+    finish = "length"
+  elseif reason:find("CONTENT_FILTER", 1, true) or reason:find("GUARDRAIL", 1, true) then
+    finish = "content_filter"
+  end
+  -- A plain stop with no text and no tool call is a failed attempt. A
+  -- length or content filter finish is an answer even without text.
+  if not has_output and finish == "stop" and not reply.started then
+    empty.count = empty.count + 1
+    local failure = errors.upstream("Kiro returned an empty response")
+    if empty.count >= MAX_EMPTY_ANSWERS then
+      return try:fail(failure)
+    end
+    return try:next_proxy { reason = "empty response", error = failure }
+  end
+  reply:finish(finish)
+end
+
+-- ---------------------------------------------------------------------------
+-- Sign-in
+-- ---------------------------------------------------------------------------
+
+local function oidc_post(ctx, path, body)
+  local response = ctx.http:post(oidc_url(path), { json = body, headers = { accept = "application/json" }, timeout = "30s" })
+  local parsed = errors.try(function()
+    return response:json()
   end)
-  for _, raw in ipairs(split_frames(body)) do
-    local frame = parse_frame(raw)
-    if frame then decode_frame(state, frame) end
+  return response, type(parsed) == "table" and parsed or {}
+end
+
+local function refresh(ctx, credential)
+  local data = credential.data
+  if (data.refresh_token or "") == "" or (data.client_id or "") == "" then
+    error(errors.authentication("this credential has no refresh token; sign in again"))
   end
-  local finish = finish_decoder(state)
-  local action, failure = decoder_failure(ctx, state, cred_id, finish)
-  if action then return nil, action, failure end
-  local usage = state.usage
-  if usage == nil then
-    local completion = math.max(1, math.floor(#body / 4))
-    usage = { prompt_tokens = 0, completion_tokens = completion, total_tokens = completion }
+  local response, body = oidc_post(ctx, "token", {
+    clientId = data.client_id,
+    clientSecret = data.client_secret or "",
+    refreshToken = data.refresh_token,
+    grantType = "refresh_token",
+  })
+  if response.status == 400 or response.status == 401 then
+    -- The OAuth error code only: the body can echo client or token material.
+    error(errors.authentication("Kiro refused the refresh token (" .. tostring(body.error or response.status) .. "); sign in again"))
   end
-  local message = { role = "assistant", content = join_parts(content), tool_calls = tool_calls }
-  local reasoning_content = join_parts(reasoning)
-  if reasoning_content ~= "" then message.reasoning_content = reasoning_content end
-  return {
-    id = "kiro-" .. tostring(os.time()),
-    object = "chat.completion",
-    created = os.time(),
-    model = full_model,
-    choices = {
-      { index = 0, message = message, finish_reason = finish },
-    },
-    usage = usage,
+  if not response.ok or (body.accessToken or "") == "" then
+    error(errors.upstream("Kiro token refresh answered status " .. tostring(response.status)))
+  end
+  local patch = { access_token = body.accessToken }
+  if (body.refreshToken or "") ~= "" then
+    patch.refresh_token = body.refreshToken
+  end
+  return patch, time.now() + (tonumber(body.expiresIn) or 3600)
+end
+
+local device_login = ui.view("device_login", {
+  init = function()
+    return { step = "method", method = "builder-id", start_url = BUILDER_START_URL }
+  end,
+
+  render = function(view)
+    local state = view.state
+    if state.step == "method" then
+      return ui.vstack {
+        gap = "group",
+        ui.when(state.notice ~= nil, ui.banner { state.notice or "", tint = "info" }),
+        ui.text { t"kiro.method_subtitle", tint = "neutral" },
+        ui.select {
+          bind = "method",
+          label = t"kiro.method",
+          options = { { "builder-id", t"kiro.builder_id" }, { "idc", t"kiro.idc" } },
+        },
+        ui.when(state.method == "idc", ui.input { bind = "start_url", label = t"kiro.start_url", kind = "url" }),
+        ui.button { t"kiro.start_device", style = "primary", on_click = "start", busy = true },
+      }
+    end
+    return ui.vstack {
+      gap = "group",
+      ui.text { t"kiro.complete_subtitle", tint = "neutral" },
+      ui.hstack { gap = "section", align = "center",
+        ui.vstack { gap = "group",
+          ui.code { state.user_code, label = t"kiro.device_code", copy = true },
+          ui.link { t"kiro.open_verify", url = state.verification_url, style = "button" },
+        },
+        ui.qr { value = state.verification_url, size = 144 },
+      },
+      ui.progress { t("kiro.waiting", { seconds = state.interval }) },
+      ui.interval { key = "poll", every = state.interval, on_tick = "poll" },
+      ui.timeout { key = "expiry", at = state.expires_at, on_fire = "expired" },
+      ui.button { t"kiro.start_over", style = "plain", on_click = "restart" },
+    }
+  end,
+
+  actions = {
+    start = function(view, ctx)
+      local state = view.state
+      local start_url = BUILDER_START_URL
+      if state.method == "idc" then
+        start_url = trim(state.start_url)
+        if start_url == "" then
+          error(errors.invalid_request("enter the start URL of your IAM Identity Center", { param = "start_url" }))
+        end
+      end
+      local registration, client = oidc_post(ctx, "client/register", {
+        clientName = "kiro-oauth-client",
+        clientType = "public",
+        scopes = { "codewhisperer:completions", "codewhisperer:analysis", "codewhisperer:conversations" },
+        grantTypes = { "urn:ietf:params:oauth:grant-type:device_code", "refresh_token" },
+        issuerUrl = ISSUER_URL,
+      })
+      if not registration.ok or not client.clientId or not client.clientSecret then
+        error(errors.upstream("Kiro client registration failed with status " .. tostring(registration.status)))
+      end
+      local authorization, device = oidc_post(ctx, "device_authorization", {
+        clientId = client.clientId,
+        clientSecret = client.clientSecret,
+        startUrl = start_url,
+      })
+      if not authorization.ok or not device.deviceCode or not device.userCode then
+        error(errors.upstream("Kiro device authorization failed with status " .. tostring(authorization.status)))
+      end
+      state.step = "device"
+      state.start_url = start_url
+      state.client_id = client.clientId
+      state.client_secret = client.clientSecret
+      state.device_code = device.deviceCode
+      state.user_code = device.userCode
+      state.verification_url = device.verificationUriComplete or device.verificationUri or ""
+      state.interval = math.max(1, tonumber(device.interval) or 5)
+      state.expires_at = math.floor(time.now()) + (tonumber(device.expiresIn) or 600)
+      state.notice = nil
+    end,
+
+    poll = function(view, ctx)
+      local state = view.state
+      local response, token = oidc_post(ctx, "token", {
+        clientId = state.client_id,
+        clientSecret = state.client_secret,
+        deviceCode = state.device_code,
+        grantType = "urn:ietf:params:oauth:grant-type:device_code",
+      })
+      if not response.ok or (token.error or "") ~= "" then
+        if token.error == "authorization_pending" then
+          return
+        end
+        if token.error == "slow_down" then
+          state.interval = state.interval + 5
+          return
+        end
+        error(errors.authentication(token.error_description or "Kiro device login failed"))
+      end
+      local data = {
+        access_token = token.accessToken,
+        refresh_token = token.refreshToken,
+        auth_method = state.method,
+        region = OIDC_REGION,
+        client_id = state.client_id,
+        client_secret = state.client_secret,
+      }
+      if state.method == "idc" then
+        data.start_url = state.start_url
+      end
+      view:save_credential(data, { expires_at = time.now() + (tonumber(token.expiresIn) or 3600) })
+    end,
+
+    expired = function(view)
+      view:reset { notice = view:t("kiro.expired") }
+    end,
+
+    restart = function(view)
+      view:reset()
+    end,
+  },
+})
+
+-- ---------------------------------------------------------------------------
+-- Tests
+-- ---------------------------------------------------------------------------
+
+-- Account liveness: the catalog answers 200 for live tokens and 401 for dead
+-- ones. Region and profile mismatches surface as 403s, which stay unknown.
+local function test_credential(ctx, credential)
+  if (credential.data.access_token or "") == "" then
+    return "unhealthy", "access_token is required"
+  end
+  local targets = catalog_targets(credential)
+  -- The primary region with the profile: the catalog refuses a request
+  -- without one.
+  local target = { url = targets[1].url, arn = profile_arn_for(credential) }
+  local response, failure = errors.try(catalog_get, ctx, credential, target)
+  if failure == nil and token_rejected(response) then
+    local _, refresh_failure = errors.try(function()
+      credential:refresh()
+    end)
+    if refresh_failure then
+      local status = errors.is(refresh_failure, "authentication_error") and "unhealthy" or "unknown"
+      return status, "Kiro token refresh fails: " .. refresh_failure.message
+    end
+    response, failure = errors.try(catalog_get, ctx, credential, target)
+  end
+  if failure then
+    return "unknown", failure.message
+  end
+  if response.ok then
+    return "healthy"
+  end
+  if token_rejected(response) then
+    return "unhealthy", "Kiro rejected the access token: " .. upstream_detail(response.body)
+  end
+  return "unknown", "Kiro answered " .. tostring(response.status) .. ": " .. upstream_detail(response.body)
+end
+
+-- Model liveness without generation spend: the model is in the catalog of
+-- an account. Unhealthy needs every account to miss it.
+local function test_model(ctx, model)
+  if model.family ~= "chat" then
+    return "unknown", "no probe for " .. tostring(model.family)
+  end
+  local tried, missing, limited, unknown = 0, 0, false, nil
+  for _, credential in ipairs(ctx.credentials:usable()) do
+    tried = tried + 1
+    local cards, status = account_catalog(ctx, credential)
+    if cards then
+      for _, card in ipairs(cards) do
+        if card.name == model.name then
+          return "healthy", nil, "listed"
+        end
+      end
+      missing = missing + 1
+    elseif status == 402 or status == 429 then
+      limited = true
+    else
+      unknown = unknown or ("catalog failed: " .. tostring(status))
+    end
+  end
+  if tried > 0 and missing == tried then
+    return "unhealthy", "model not found upstream"
+  end
+  if limited then
+    return "limited", "quota exhausted"
+  end
+  return "unknown", unknown or "no usable credential"
+end
+
+-- ---------------------------------------------------------------------------
+-- Handlers
+-- ---------------------------------------------------------------------------
+
+local function chat(ctx, request, reply)
+  local model, thinking, effort = resolve_model(request)
+  local payload = build_payload(ctx, request, model, thinking, effort)
+  local empty = { count = 0 }
+  ctx:attempt {
+    policy = POLICY,
+    send = function(try)
+      local credential = try.credential
+      payload.profileArn = profile_arn_for(credential)
+      return try.http:post(runtime_host(runtime_region(credential)) .. "/generateAssistantResponse", {
+        headers = generate_headers(credential),
+        json = payload,
+        stream = true,
+        timeout = "5m",
+      })
+    end,
+    read = function(response, try)
+      return read_stream(response, try, reply, thinking, empty)
+    end,
   }
 end
 
-local ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAMKADAAQAAAABAAAAMAAAAADbN2wMAAAEJElEQVRoBdVaPUwUQRR+e5JQaPAoUAtNDrHSRH4qrmJNNIKNZ2ElyUGl3eViYQmJlQ13l1iZGCDRykKwMCRanI3YQTShAnOJNEJzMVrQsL5v17nbvdvFebN3x/ES2NmZN2++b+bN2/k5iyKkMOnYZNFdLrYdohQ5lIxQbU+2RVWLqMLGy4xjOf/e2gxriHWCwsBTnLPIoO1gyfG+WRatcCfm82tWxY8k4X9ZmHSyjkUb3QYeGB2HMsBWYox+zLURAHguWPIXdmv6FNFMbs1aBj6XANwG7Dru56Y9hPnh0CjcyXMhiwonBjxIewFlEUmrcMcZcQ6590+gsPvcSPDkmDmB2F3I7PaZHk5NtJrAxetEV8aJ8Ow941k/+E30a49o+zPR7jdO/4zfKo/ABAik4pvyLFy9RZR+QNR3PsQi5w0MEQ2lvbKtD0Trr+MRcRh7Tysmb+9p/uo9JAIBXYEuRujdU6L9Hd1aDXo8mQMfsoZirVeAv/9MBl4ZxkhNP+e6N1WO/BmbQHracw150/Ua9iNzG7EIwA1GM3UgpimM4u28We1YBDBhWyWY4CauZEwAEzA02sRgNHZPXtmYgAqH8iajawxc9iJTtEZziTGBSzwCOpLP58nixXypVKqpVyoV6u/vp8HBQapWq7V8JEBCIsYEdBsqFosunvn5+RoukAFwEFldXa3lI6FrV1UyIqDbiL93o9Ig4ZdzPJklYkRArW/+11AymST8QdSzMT08POyWq3/SwGBEQNLI3NycCz6XyymMlM1mKZVKkW3blMkEPyT4JkjE4q0kr4lkMs7xH1/gdklhSt9y20dAH0pdUzIKRgTOhi2X6+3HTh380TdhRACf/W4RMQF3lyWcaBKy+98l2kRiAtdirN11oGHrKRERAYRPya5LAkTpSndnIgKtXD4rwI3P7S+NOUe/iwi0u/cBtW0jIInNR/dZdOn2OpEkhMKS9gjA8O7XYOPSxoK1m992+MxIKjgX0pY3T7xzHSzmcDCFVSmOU1ohsLf1UW5JRADmd3iYlYzh/qZFsv7KzJC2C4WZ77sQlivPM+19tBSLQCsmNuYRXNNUYhHQOaA9aqIr8Dp2oggm+I4muKuO0gzJL7+IDnsAh8Pbl9nm6AVTAI2el8b9AAzc1CxMObhaGgkUCF6wvMAGB3tZuNQeL8awINt4WyendHCSAeA/+HjdXy5oLqDKhx2bIFBkAvX9XkCly1/4tCbBl2UrXQ4zEh6PwFKCb/rKfNNRjtTq0gIGv4LbexWFZuNM5k5zZPBVdnv3PNslgPtWdiU3o9NgTNo79P3kQI0AMYkldqWuHgn0PJ8BzT5mrIo4Yw6K+2MPvvjGbxOCJcf79m+ezsJb/EiaCKhC9wKc75BZYYLzUkwoqco68XT9nH9uwz3+CZESwSas3b8/ExZRJVh0vQAAAABJRU5ErkJggg=="
+-- ---------------------------------------------------------------------------
+-- Provider
+-- ---------------------------------------------------------------------------
 
-llm_router.register("kiro", {
-  icon = ICON,
-
-  locales = {
-    ["en"] = {
-      ["misc.region"] = "Region",
-      ["misc.start_url"] = "Start URL",
-      ["misc.access_token"] = "Access Token",
-      ["misc.refresh_token"] = "Refresh Token",
-      ["misc.save"] = "Save",
-      ["misc.method"] = "Method",
-      ["misc.continue"] = "Continue",
-      ["misc.back"] = "Back",
-      ["kiro.sign_in"] = "Sign in to Kiro",
-      ["kiro.method_subtitle"] = "Use the same Kiro account as in the IDE.",
-      ["kiro.idc_subtitle"] = "Enter your IAM Identity Center details.",
-      ["kiro.builder_subtitle"] = "Uses the Kiro default start URL in us-east-1. No input needed.",
-      ["kiro.start_device"] = "Start Device Login",
-      ["kiro.complete_title"] = "Complete device login",
-      ["kiro.complete_subtitle"] = "Open the verification page, then enter the code below.",
-      ["kiro.device_code"] = "Device code",
-      ["kiro.open_verify"] = "Open verification page",
-      ["kiro.check_auth"] = "Check Authorization",
-      ["kiro.start_over"] = "Start Over",
-      ["kiro.manual_title"] = "Manual token entry",
-      ["kiro.manual_subtitle"] = "Paste tokens from a previous login, or use device login instead.",
-    },
-    ["ru"] = {
-      ["misc.region"] = "Регион",
-      ["misc.start_url"] = "Стартовый URL",
-      ["misc.access_token"] = "Токен доступа",
-      ["misc.refresh_token"] = "Токен обновления",
-      ["misc.save"] = "Сохранить",
-      ["misc.method"] = "Метод",
-      ["misc.continue"] = "Продолжить",
-      ["misc.back"] = "Назад",
-      ["kiro.sign_in"] = "Вход в Kiro",
-      ["kiro.method_subtitle"] = "Используйте ту же учетную запись Kiro, что и в IDE.",
-      ["kiro.idc_subtitle"] = "Введите данные IAM Identity Center.",
-      ["kiro.builder_subtitle"] = "Используется стартовый URL Kiro по умолчанию в us-east-1. Ввод не требуется.",
-      ["kiro.start_device"] = "Начать вход устройства",
-      ["kiro.complete_title"] = "Завершите вход устройства",
-      ["kiro.complete_subtitle"] = "Откройте страницу подтверждения и введите код ниже.",
-      ["kiro.device_code"] = "Код устройства",
-      ["kiro.open_verify"] = "Открыть страницу подтверждения",
-      ["kiro.check_auth"] = "Проверить авторизацию",
-      ["kiro.start_over"] = "Начать заново",
-      ["kiro.manual_title"] = "Ручной ввод токенов",
-      ["kiro.manual_subtitle"] = "Вставьте токены из прошлого входа или используйте вход устройства.",
-    },
-  },
-
-  config_schema = {
-    { type = "select", name = "region", label = "misc.region", options = { "us-east-1" } },
-  },
-
-  credential_schema = {
-    {
-      type = "section",
-      title = "kiro.manual_title",
-      subtitle = "kiro.manual_subtitle",
-      content = {
-        { type = "secret", name = "access_token", label = "misc.access_token" },
-        { type = "secret", name = "refresh_token", label = "misc.refresh_token" },
-        { type = "button", text = "misc.save", form_action = "submit" },
-      },
-    },
-  },
-
-  jobs = {
-    refresh = {
-      interval_seconds = 300,
-      run_on_startup = true,
-      timeout_ms = 30000,
-      run = function(ctx)
-        for _, c in ipairs(llm_router.credentials.list()) do
-          local data = c.data or {}
-          if is_token_stale(data) then
-            local merged, err = do_refresh(ctx, data)
-            if merged then llm_router.credentials.update(c.id, merged) end
-          end
-        end
-        return true
-      end,
-    },
-  },
-
-  validate_credentials = function(data)
-    local access = data.access_token or ""
-    local refresh = data.refresh_token or ""
-    if access == "" and refresh == "" then
-      return false, { message = "either access_token or refresh_token is required", code = "invalid_request_error" }
-    end
-    if access ~= "" and #access < 20 then
-      return false, { message = "access_token appears invalid (too short)", code = "invalid_request_error" }
-    end
-    if refresh ~= "" and #refresh < 20 then
-      return false, { message = "refresh_token appears invalid (too short)", code = "invalid_request_error" }
-    end
-    return true
-  end,
-
-  get_model_infos = function(ctx)
-    local creds = llm_router.credentials.list()
-    if #creds == 0 then
-      return nil, { message = "no kiro credentials configured", code = "invalid_request_error", status = 400 }
-    end
-    local with_token = 0
-    for _, cred in ipairs(creds) do
-      local token = token_of(cred.data)
-      if token ~= "" then
-        with_token = with_token + 1
-        local data = cred.data or {}
-        local region = runtime_region(cred, ctx.provider_config)
-        -- Short cap: with several credentials an unreachable AWS would otherwise
-        -- hold discovery for minutes.
-        local client = llm_router.http_client({ timeout_ms = 20000 })
-        local function send(request) return pooled_request(client, request) end
-        for _, url in ipairs(discovery_endpoints(region)) do
-          local models = fetch_model_list(send, url, token)
-          if models then return with_thinking_variants(models) end
-        end
-        -- Since Nov 2026 the catalog answers "Invalid profileArn." without one:
-        -- the stored profile, or the shared Builder ID profile, is the retry.
-        local arn = profile_arn_for(cred)
-        if arn then
-          local models = fetch_model_list(send, discovery_endpoints(region)[1], token, arn)
-          if models then return with_thinking_variants(models) end
-        end
-        llm_router.log("warn", "discovery fails for credential", { cred_id = cred.id })
-      end
-    end
-    if with_token == 0 then
-      return nil, { message = "kiro access token is required for model discovery", code = "authentication_error", status = 401 }
-    end
-    return nil, { message = "kiro model discovery failed on every region", code = "server_error", status = 502 }
-  end,
-
-  -- Account liveness: the ListAvailableModels catalog answers 200 for live
-  -- tokens and 401 for dead ones. Only 401 verdicts unhealthy; region and
-  -- profile-ARN mismatches surface as 403s, which stay unknown and change
-  -- nothing. Single primary-region attempt, no fallback replication.
-  check_health = function(ctx, credential, provider_config)
-    local data = (credential and credential.data) or {}
-    local token = data.access_token or ""
-    if token == "" then return { status = "unhealthy", message = "access_token is required" } end
-    local region = runtime_region(credential, provider_config)
-    local target = discovery_endpoints(region)[1] .. "?origin=AI_EDITOR"
-    local arn = profile_arn_for(credential)
-    if arn then target = target .. "&profileArn=" .. arn end
-    local client = llm_router.http_client({ timeout_ms = 15000 })
-    local resp, err = pooled_request(client, {
-      method = "GET",
-      url = target,
-      headers = {
-        ["Authorization"] = "Bearer " .. token,
-        ["Accept"] = "application/json",
-        ["User-Agent"] = USER_AGENT,
-      },
-    })
-    if err then
-      local message = "request failed"
-      if type(err) == "table" and type(err.message) == "string" then message = err.message end
-      return { status = "unknown", message = message }
-    end
-    if resp.status == 200 then return { status = "healthy" } end
-    local detail = tostring(resp.body or "")
-    local ok, parsed = pcall(json.decode, detail)
-    if ok and type(parsed) == "table" and type(parsed.message) == "string" then detail = parsed.message end
-    detail = string.sub(detail, 1, 300)
-    if resp.status == 401 then return { status = "unhealthy", message = "Kiro rejected the access token: " .. detail } end
-    return { status = "unknown", message = "Kiro answered " .. tostring(resp.status) .. ": " .. detail }
-  end,
-
-  -- Model liveness: catalog membership proves servability with zero
-  -- generation spend (generation burns credits). Per credential: fetch the
-  -- ListAvailableModels catalog over the discovery endpoints (plus the
-  -- profile-ARN retry for desktop accounts), then exact-match the model id
-  -- including thinking variants. Retries across credentials with unanimity
-  -- for death: healthy wins at once, quota outranks unknown, unhealthy
-  -- needs every tried key to miss the model with usable quota. Probes never
-  -- park, disable, or refresh tokens.
-  check_model = function(ctx, model_ref)
-    local endpoint = model_ref.endpoint or "chat"
-    if endpoint ~= "chat" and endpoint ~= "vision" then
-      return { status = "unknown", message = "endpoint not supported: " .. tostring(endpoint) }
-    end
-    local model_name = model_ref.model_name or ""
-    if model_name == "" then return { status = "unknown", message = "model name is required" } end
-    local creds = llm_router.credentials.list()
-    if #creds == 0 then return { status = "unknown", message = "no credentials available" } end
-    local client = llm_router.http_client({ timeout_ms = 15000 })
-    local missing = 0
-    local tried = 0
-    local seen_quota = false
-    local seen_unknown = nil
-    for _, cred in ipairs(creds) do
-      local data = cred.data or {}
-      local token = token_of(data)
-      if token == "" then
-        seen_unknown = seen_unknown or "access_token is required"
-      else
-        tried = tried + 1
-        llm_router.log("debug", "probing model", { cred_id = cred.id, model = model_ref.model, endpoint = endpoint })
-        local region = runtime_region(cred, ctx.provider_config)
-        local arn = profile_arn_for(cred)
-        local targets = {}
-        for _, url in ipairs(discovery_endpoints(region)) do
-          table.insert(targets, { url = url, arn = nil })
-        end
-        if type(arn) == "string" and arn ~= "" then
-          table.insert(targets, { url = discovery_endpoints(region)[1], arn = arn })
-        end
-        local decided = false
-        for _, target in ipairs(targets) do
-          local fetch_url = target.url .. "?origin=AI_EDITOR"
-          if type(target.arn) == "string" and target.arn ~= "" then
-            fetch_url = fetch_url .. "&profileArn=" .. target.arn
-          end
-          local resp, err = pooled_request(client, {
-            method = "GET",
-            url = fetch_url,
-            headers = {
-              ["Authorization"] = "Bearer " .. token,
-              ["Accept"] = "application/json",
-              ["User-Agent"] = USER_AGENT,
-            },
-          })
-          if err then
-            -- Transport failure: try the next discovery target (region
-            -- fallback), same as model discovery.
-          elseif resp.status == 200 then
-            local models = parse_model_list(resp.body)
-            if models == nil then
-              seen_unknown = seen_unknown or "model discovery failed"
-              decided = true
-              break
-            end
-            local found = false
-            for _, m in ipairs(with_thinking_variants(models)) do
-              if m.name == model_name then
-                found = true
-                break
-              end
-            end
-            if found then
-              return { status = "healthy", response = "ok" }
-            end
-            missing = missing + 1
-            seen_unknown = seen_unknown or "model not found upstream"
-            decided = true
-            break
-          elseif resp.status == 402 or resp.status == 429 then
-            seen_quota = true
-            decided = true
-            break
-          elseif resp.status == 401 or resp.status == 403 then
-            -- Auth or region/ARN mismatch: the next discovery target may
-            -- serve this account, so keep trying before voting unknown.
-            seen_unknown = seen_unknown or "access token rejected"
-          end
-          -- Any other status: try the next discovery target.
-        end
-        if not decided then
-          seen_unknown = seen_unknown or "model discovery failed"
-        end
-      end
-    end
-    if tried > 0 and missing == tried then
-      return { status = "unhealthy", message = "model not found upstream" }
-    end
-    if seen_quota then
-      return { status = "quota_exceeded", message = "quota exhausted" }
-    end
-    return { status = "unknown", message = seen_unknown or "health check inconclusive" }
-  end,
-
-  auth_initiate = function(ctx) return start_page("", DEFAULT_REGION, BUILDER_START_URL, "builder-id") end,
-
-  auth_step = function(ctx, input)
-    local action = input.action or ""
-    local values = input.values or {}
-    local scope = flow_scope(ctx.flow_id or "")
-
-    if action == "restart" or action == "cancel" then
-      llm_router.storage.delete(scope, "device")
-      llm_router.storage.delete(scope, "method")
-      return start_page("", DEFAULT_REGION, BUILDER_START_URL, "builder-id")
-    end
-
-    if action == "pick_method" then
-      local method = values.device_method or "builder-id"
-      if method == "" then method = "builder-id" end
-      if method ~= "builder-id" and method ~= "idc" then
-        return method_page("Choose a device login method to continue.")
-      end
-      llm_router.storage.set(scope, "method", method)
-      if method == "builder-id" then return builder_page() end
-      return region_page("", DEFAULT_REGION, BUILDER_START_URL)
-    end
-
-    if action == "start_device" then
-      local method = llm_router.storage.get(scope, "method") or "builder-id"
-      if method == "" then method = "builder-id" end
-      local region = values.region or DEFAULT_REGION
-      if region == "" then region = DEFAULT_REGION end
-      local start_url = values.start_url or BUILDER_START_URL
-      if start_url == "" then start_url = BUILDER_START_URL end
-      if method ~= "builder-id" and method ~= "idc" then
-        return start_page("Unsupported device login method.", region, start_url, method)
-      end
-      if method == "builder-id" then start_url = BUILDER_START_URL end
-
-      local client = llm_router.http_client({})
-      local reg_resp, reg_err = pooled_request(client, {
-        method = "POST",
-        url = oidc_url(region, "client/register"),
-        headers = { ["Content-Type"] = "application/json" },
-        body = json.encode({
-          clientName = "kiro-oauth-client",
-          clientType = "public",
-          scopes = { "codewhisperer:completions", "codewhisperer:analysis", "codewhisperer:conversations" },
-          grantTypes = { "urn:ietf:params:oauth:grant-type:device_code", "refresh_token" },
-          issuerUrl = ISSUER_URL,
-        }),
-      })
-      if reg_err then return start_page("Client registration failed.", region, start_url, method) end
-      if reg_resp.status ~= 200 then return start_page("Client registration failed.", region, start_url, method) end
-      local reg = json.decode(reg_resp.body)
-      if not reg.clientId or not reg.clientSecret then
-        return start_page("Client registration response was incomplete.", region, start_url, method)
-      end
-
-      local dev_resp, dev_err = pooled_request(client, {
-        method = "POST",
-        url = oidc_url(region, "device_authorization"),
-        headers = { ["Content-Type"] = "application/json" },
-        body = json.encode({ clientId = reg.clientId, clientSecret = reg.clientSecret, startUrl = start_url }),
-      })
-      if dev_err then return start_page("Device authorization failed.", region, start_url, method) end
-      if dev_resp.status ~= 200 then return start_page("Device authorization failed.", region, start_url, method) end
-      local dev = json.decode(dev_resp.body)
-      if not dev.deviceCode or not dev.userCode then
-        return start_page("Device authorization response was incomplete.", region, start_url, method)
-      end
-
-      local state = {
-        method = method,
-        region = region,
-        start_url = start_url,
-        client_id = reg.clientId,
-        client_secret = reg.clientSecret,
-        device_code = dev.deviceCode,
-        user_code = dev.userCode,
-        verification_uri = dev.verificationUri or "",
-        verification_uri_complete = dev.verificationUriComplete or "",
-        expires_at = os.time() + (dev.expiresIn or 600),
-      }
-      llm_router.storage.set(scope, "device", state)
-      return device_page("", state)
-    end
-
-    if action == "poll_device" or action == "submit" then
-      local state = llm_router.storage.get(scope, "device")
-      if state == nil then
-        return start_page("Device login session expired. Start again.", DEFAULT_REGION, BUILDER_START_URL, "builder-id")
-      end
-      if state.expires_at and os.time() > state.expires_at then
-        llm_router.storage.delete(scope, "device")
-        return start_page("Device login expired. Start again.", state.region, state.start_url, state.method)
-      end
-      local client = llm_router.http_client({})
-      local resp, err = pooled_request(client, {
-        method = "POST",
-        url = oidc_url(state.region, "token"),
-        headers = { ["Content-Type"] = "application/json", ["Accept"] = "application/json" },
-        body = json.encode({
-          clientId = state.client_id,
-          clientSecret = state.client_secret,
-          deviceCode = state.device_code,
-          grantType = "urn:ietf:params:oauth:grant-type:device_code",
-        }),
-      })
-      if err then return device_page("Token request failed.", state) end
-      local tok = json.decode(resp.body)
-      if resp.status ~= 200 or (tok.error and tok.error ~= "") then
-        if tok.error == "authorization_pending" or tok.error == "slow_down" then
-          local msg = tok.error_description or tok.error
-          if msg == "" then msg = "Authorization is still pending. Finish the browser step, then check again." end
-          return device_page(msg, state)
-        end
-        return device_page(tok.error_description or "Device login failed.", state)
-      end
-      llm_router.storage.delete(scope, "device")
-      local creds = { access_token = tok.accessToken, auth_method = state.method }
-      if tok.refreshToken and tok.refreshToken ~= "" then creds.refresh_token = tok.refreshToken end
-      if state.region and state.region ~= "" then creds.region = state.region end
-      if state.client_id then creds.client_id = state.client_id end
-      if state.client_secret then creds.client_secret = state.client_secret end
-      if tok.expiresIn and tok.expiresIn > 0 then
-        creds.expires_at = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time() + tok.expiresIn)
-      end
-      return { credentials = creds }
-    end
-
-    return start_page("Choose a device login method to continue.", DEFAULT_REGION, BUILDER_START_URL, "builder-id")
-  end,
-
-  complete = function(ctx, request)
-    local effort = resolve_effort(request)
-    local model, thinking, alias_err = resolve_model(request.model_name, effort)
-    if alias_err then return nil, alias_err end
-    local payload, payload_err = build_payload(request, model, thinking, effort)
-    if payload_err then return nil, payload_err end
-    local client = llm_router.http_client({ timeout_ms = STREAM_TIMEOUT_MS })
-    local last_err = nil
-    local empty_attempts = 0
-    for _, cred in ipairs(llm_router.credentials.list()) do
-      llm_router.log("debug", "trying credential", { cred_id = cred.id, model = request.model_name })
-      payload.profileArn = profile_arn_for(cred)
-      for _ = 1, MAX_EXIT_ATTEMPTS do
-        local resp, err = client:request({
-          method = "POST",
-          url = generate_url(cred, ctx.provider_config),
-          headers = generate_headers(cred),
-          body = json.encode(payload),
-        })
-        local action, terr
-        if err ~= nil then
-          action, terr = "proxy", err
-        elseif resp.status == 200 then
-          local completion
-          completion, action, terr = assemble_completion(ctx, resp.body, thinking, request.model, cred.id)
-          if completion then
-            llm_router.credentials.stick(cred.id)
-            return completion
-          end
-          if terr == EMPTY_RESPONSE_ERROR then
-            empty_attempts = empty_attempts + 1
-            if empty_attempts >= MAX_EMPTY_ATTEMPTS then return nil, terr end
-          end
-        else
-          action, terr = map_upstream(ctx, resp, cred.id)
-        end
-        if action == "done" then return nil, terr end
-        last_err = terr
-        if action == "cred" then break end
-        if not client:rotate_proxy() then break end
-      end
-    end
-    local exhausted = final_error(last_err)
-    llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
-    return nil, exhausted
-  end,
-
-  complete_stream = function(ctx, request, emit)
-    local model = request.model
-    local effort = resolve_effort(request)
-    local short_model, thinking, alias_err = resolve_model(request.model_name, effort)
-    if alias_err then return nil, alias_err end
-    local payload, payload_err = build_payload(request, short_model, thinking, effort)
-    if payload_err then return nil, payload_err end
-    local client = llm_router.http_client({ timeout_ms = STREAM_TIMEOUT_MS })
-    local last_err = nil
-    local empty_attempts = 0
-    for _, cred in ipairs(llm_router.credentials.list()) do
-      llm_router.log("debug", "trying credential", { cred_id = cred.id, model = request.model })
-      payload.profileArn = profile_arn_for(cred)
-      for _ = 1, MAX_EXIT_ATTEMPTS do
-        local response_id = "kiro-" .. tostring(os.time())
-        local created = os.time()
-        local buffer = ""
-        local first = true
-        local emitted = false
-        local st = { fatal = false, next_cred = false }
-        local state = new_decoder(thinking, function(kind, value)
-          local delta
-          if kind == "content" then
-            delta = { content = value }
-          elseif kind == "reasoning" then
-            delta = { reasoning_content = value }
-          else
-            delta = { tool_calls = { value } }
-          end
-          if first then delta.role = "assistant" end
-          first = false
-          emit({
-            id = response_id,
-            object = "chat.completion.chunk",
-            created = created,
-            model = model,
-            choices = { { index = 0, delta = delta } },
-          })
-          emitted = true
-        end)
-        local _, stream_err = client_stream_raw(
-          ctx,
-          client,
-          generate_headers(cred),
-          payload,
-          generate_url(cred, ctx.provider_config),
-          cred.id,
-          st,
-          function(bytes)
-            buffer = buffer .. bytes
-            local frames
-            frames, buffer = split_frames(buffer)
-            for _, raw in ipairs(frames) do
-              local frame = parse_frame(raw)
-              if frame then decode_frame(state, frame) end
-            end
-          end
-        )
-        if stream_err then
-          last_err = stream_err
-          if st.fatal then return nil, last_err end
-          if st.next_cred then break end
-          -- A stream that emitted already belongs to that attempt: surface
-          -- instead of failing over mid-stream.
-          if emitted then return nil, last_err end
-          if not client:rotate_proxy() then break end
-        else
-          local finish = finish_decoder(state)
-          local action, terr = decoder_failure(ctx, state, cred.id, finish)
-          if action == nil then
-            local last = {
-              id = response_id,
-              object = "chat.completion.chunk",
-              created = created,
-              model = model,
-              choices = { { index = 0, delta = {}, finish_reason = finish } },
-            }
-            if state.usage then last.usage = state.usage end
-            llm_router.credentials.stick(cred.id)
-            emit(last)
-            return
-          end
-          if emitted or action == "done" then return nil, terr end
-          if terr == EMPTY_RESPONSE_ERROR then
-            empty_attempts = empty_attempts + 1
-            if empty_attempts >= MAX_EMPTY_ATTEMPTS then return nil, terr end
-          end
-          last_err = terr
-          if action == "cred" then break end
-          if not client:rotate_proxy() then break end
-        end
-      end
-    end
-    local exhausted = final_error(last_err)
-    llm_router.log((tonumber(exhausted.status) or 502) >= 500 and "error" or "warn", "all credentials exhausted", { reason = tostring(exhausted.message or "request failed"), code = exhausted.code })
-    return nil, exhausted
-  end,
-})
-
--- Raw event-stream POST with chunked delivery. Declared after register so
--- the closure above resolves it at call time, not at load time.
-function client_stream_raw(ctx, client, headers, payload, url, cred_id, st, on_bytes)
-  local body = json.encode(payload)
-  return client:stream({
-    method = "POST",
-    url = url,
-    headers = headers,
-    body = body,
-    on_response = function(r)
-      if r.status == 200 then return end
-      local action, terr = map_upstream(ctx, r, cred_id)
-      if action == "done" then st.fatal = true end
-      if action == "cred" then st.next_cred = true end
-      return terr
+plugin.migrations {
+  {
+    version = "7.0.0",
+    description = "Move the token expiry out of the credential data",
+    -- 2.x kept an ISO expiry in the data. The router now tracks expiry on
+    -- the credential; a missing expiry refreshes on the first 401.
+    credentials = function(_, data)
+      data.expires_at = nil
+      return data
     end,
-    on_chunk = function(bytes) on_bytes(bytes) end,
-  })
-end
+  },
+}
+
+plugin.provider("kiro", {
+  credentials = {
+    { id = "device", label = t"kiro.device_login", view = device_login, reauth = true },
+    ui.credential_form {
+      id = "tokens",
+      label = t"kiro.manual",
+      ui.text { t"kiro.manual_subtitle", tint = "neutral" },
+      ui.secret { bind = "access_token", label = t"kiro.access_token" },
+      ui.secret { bind = "refresh_token", label = t"kiro.refresh_token" },
+    },
+    validate = function(_, data)
+      local access, refresh_token = trim(data.access_token), trim(data.refresh_token)
+      if access == "" and refresh_token == "" then
+        error(errors.invalid_request("either access_token or refresh_token is required"))
+      end
+      if access ~= "" and #access < 20 then
+        error(errors.invalid_request("access_token appears invalid (too short)", { param = "access_token" }))
+      end
+      if refresh_token ~= "" and #refresh_token < 20 then
+        error(errors.invalid_request("refresh_token appears invalid (too short)", { param = "refresh_token" }))
+      end
+      return data
+    end,
+    refresh = refresh,
+  },
+
+  models = list_models,
+  chat = chat,
+  test_credential = test_credential,
+  test_model = test_model,
+})
