@@ -83,6 +83,7 @@ test.case("a spent free quota cools the key for the model", function(t)
   t:raises("insufficient_quota", function() t:chat("alibaba", hello()) end)
 
   t:equal(t:credential("a"):parked().reason, "free quota spent")
+  t:equal(t:meter("free_quota", { credential = "a", model = "qwen-plus" }).exhausted, true)
 end)
 
 test.case("the catalog describes the keyed listing", function(t)

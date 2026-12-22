@@ -1,4 +1,5 @@
 local test = require("test")
+local time = require("time")
 
 local BASE = "https://openrouter.ai/api/v1"
 local KEY_A = "sk-or-v1-aaaaaaaaaaaaaaaaaaaa"
@@ -47,6 +48,28 @@ test.case("spent credits empty the balance and cool the key", function(t)
   local first = first_and_second(t)
   t:equal(t:credential(first):parked().reason, "credits exhausted")
   t:equal(t:meter("balance", { credential = first }).remaining, 0)
+end)
+
+test.case("the daily limit of free models leaves the key to paid models", function(t)
+  t:credentials { { id = "a", data = { api_key = KEY_A } } }
+  t.http:on("GET", BASE .. "/models"):reply(200, { json = { data = {
+    { id = "z-ai/glm-4.5-air:free", name = "GLM" }, { id = "openai/gpt-4o-mini", name = "GPT" },
+  } } })
+  t:models("openrouter")
+  t.http:on("POST", BASE .. "/chat/completions")
+    :reply(failure(429, "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
+      { headers = { ["X-RateLimit-Limit"] = "50", ["X-RateLimit-Remaining"] = "0", ["X-RateLimit-Reset"] = string.format("%d", (time.now() + 3600) * 1000) } }))
+    :reply(200, answer("ok"))
+  local request = hello()
+  request.model = "z-ai/glm-4.5-air:free"
+
+  t:raises("insufficient_quota", function() t:chat("openrouter", request) end)
+
+  local state = t:meter("free_requests", { credential = "a", group = "free" })
+  t:equal(state.limit, 50)
+  t:equal(state.exhausted, true)
+  t:raises("insufficient_quota", function() t:chat("openrouter", request) end)
+  t:equal(t:chat("openrouter", hello()).choices[1].message.content, "ok")
 end)
 
 test.case("a request too large for the credit moves on without a cooldown", function(t)

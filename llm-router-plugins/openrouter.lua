@@ -24,12 +24,14 @@ plugin.locales {
     ["openrouter.open_keys"] = "Open OpenRouter Keys",
     ["openrouter.api_key"] = "API key",
     ["openrouter.meter.balance"] = "Credit left",
+    ["openrouter.meter.free_requests"] = "Free model requests per day",
   },
   ru = {
     ["openrouter.subtitle"] = "Получите API-ключ на странице ключей OpenRouter.",
     ["openrouter.open_keys"] = "Открыть ключи OpenRouter",
     ["openrouter.api_key"] = "API-ключ",
     ["openrouter.meter.balance"] = "Остаток кредита",
+    ["openrouter.meter.free_requests"] = "Запросы к бесплатным моделям за день",
   },
 }
 
@@ -55,6 +57,9 @@ local function wrapped(response, try, default)
   end
   return default(response, try)
 end
+
+-- Models named ":free" share one daily request limit per account.
+local FREE_GROUP = "free"
 
 -- A cooldown and a retry hint last at most 90 days.
 local MAX_WAIT = 90 * 86400
@@ -93,7 +98,20 @@ local POLICY = attempt.policy {
   end,
   [429] = function(response, try)
     local wait = tonumber(response:header("retry-after")) or 60
-    return try:cool(wait, { reason = "rate limited", error = errors.rate_limit(envelope_of(response).message or "OpenRouter rate limited", { retry_after = wait }) })
+    local envelope = envelope_of(response)
+    if tostring(envelope.message):find("free-models-per-day", 1, true) then
+      -- The headers of the limit come in the body. The reset is in milliseconds.
+      local headers = metadata_of(envelope).headers
+      headers = type(headers) == "table" and headers or {}
+      local reset = tonumber(headers["X-RateLimit-Reset"])
+      try:observe("free_requests", {
+        exhausted = true, limit = tonumber(headers["X-RateLimit-Limit"]), remaining = tonumber(headers["X-RateLimit-Remaining"]),
+        resets_at = reset and reset / 1000 or nil, group = FREE_GROUP,
+      })
+      -- The meter keeps free models off the key. Paid models still work.
+      return try:next_credential({ reason = "daily free requests spent", error = errors.quota(envelope.message, { retry_after = wait }) })
+    end
+    return try:cool(wait, { reason = "rate limited", error = errors.rate_limit(envelope.message or "OpenRouter rate limited", { retry_after = wait }) })
   end,
   ["5xx"] = function(response, try)
     return wrapped(response, try, function() return try:upstream_fault(errors.from_response(response)) end)
@@ -136,6 +154,7 @@ local function list_models(ctx)
       end
       card.serves = serves
     end
+    if card.name:sub(-5) == ":free" then card.meter_group = FREE_GROUP end
     local reasoning = type(entry.reasoning) == "table" and entry.reasoning or nil
     if reasoning and type(reasoning.supported_efforts) == "table" and #reasoning.supported_efforts > 0 then
       card.reasoning = {
@@ -252,6 +271,7 @@ local openrouter = openai.provider {
 
   meters = {
     balance = { title = t"openrouter.meter.balance", unit = "USD", scope = "credential", window = "none" },
+    free_requests = { title = t"openrouter.meter.free_requests", unit = "requests", scope = "group", window = "day" },
   },
 }
 -- The public listing carries endpoints and reasoning fields beyond the

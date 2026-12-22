@@ -40,6 +40,40 @@ test.case("a 429 cools the key for the model and moves to the next key", functio
   t.http:expect_done()
 end)
 
+local function quota_failure(quota_id, value)
+  return { json = { error = { code = 429, message = "You exceeded your current quota.", status = "RESOURCE_EXHAUSTED", details = {
+    { ["@type"] = "type.googleapis.com/google.rpc.QuotaFailure", violations = {
+      { quotaMetric = "generativelanguage.googleapis.com/generate_content_free_tier_requests", quotaId = quota_id, quotaValue = value },
+    } },
+    { ["@type"] = "type.googleapis.com/google.rpc.RetryInfo", retryDelay = "20s" },
+  } } } }
+end
+
+test.case("a daily quota spends the meter of the model until midnight", function(t)
+  t:credentials { { id = "a", data = { api_key = KEY } } }
+  t.http:on("POST", BASE .. "/models/gemini-2.5-flash:generateContent")
+    :reply(429, quota_failure("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "250"))
+
+  t:raises("insufficient_quota", function() t:chat("google", hello()) end)
+
+  local state = t:meter("daily_requests", { credential = "a", model = "gemini-2.5-flash" })
+  t:equal(state.limit, 250)
+  t:equal(state.exhausted, true)
+  t:truthy(state.resets_at - state.observed_at <= 86400, "resets within a day")
+  t:equal(t:credential("a").billing, "free")
+end)
+
+test.case("a minute quota of a paid key leaves the daily meter alone", function(t)
+  t:credentials { { id = "a", data = { api_key = KEY } } }
+  t.http:on("POST", BASE .. "/models/gemini-2.5-flash:generateContent")
+    :reply(429, quota_failure("GenerateRequestsPerMinutePerProjectPerModel", "1000"))
+
+  t:raises("rate_limit", function() t:chat("google", hello()) end)
+
+  t:equal(t:meter("daily_requests", { credential = "a", model = "gemini-2.5-flash" }), nil)
+  t:equal(t:credential("a").billing, "metered")
+end)
+
 test.case("a free-tier zero quota parks for an hour", function(t)
   t:credentials { { id = "a", data = { api_key = KEY } } }
   t.http:on("POST", BASE .. "/models/gemini-2.5-pro:generateContent")

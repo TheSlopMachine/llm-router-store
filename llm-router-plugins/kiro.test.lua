@@ -1,5 +1,9 @@
 local test = require("test")
+local aws = require("aws")
+local json = require("json")
+local time = require("time")
 
+local USAGE = "https://q.us-east-1.amazonaws.com/getUsageLimits"
 local OIDC = "https://oidc.us-east-1.amazonaws.com/"
 local CATALOG = "https://q.us-east-1.amazonaws.com/ListAvailableModels"
 local GENERATE = "https://codewhisperer.us-east-1.amazonaws.com/generateAssistantResponse"
@@ -80,6 +84,7 @@ test.case("a rejected token refreshes and the test passes", function(t)
     :reply(403, { body = '{"message":"The bearer token included in the request is invalid."}' })
     :reply(200, { json = { models = {} } })
   t.http:on("POST", OIDC .. "token"):reply(200, { json = { accessToken = NEW_ACCESS, refreshToken = NEW_REFRESH, expiresIn = 3600 } })
+  t.http:on("GET", USAGE):reply(500, { body = "no usage" })
 
   t:equal(t:test_credential("a").status, "healthy")
 
@@ -100,13 +105,79 @@ test.case("a refused refresh token makes the account unhealthy", function(t)
   t:contains(result.message, "invalid_grant")
 end)
 
-test.case("a monthly limit is a week-long quota park", function(t)
+-- An answer of getUsageLimits, as seen live on 2026-12-22.
+local function usage(used, limit, trial)
+  return { json = {
+    nextDateReset = time.now() + 864000,
+    subscriptionInfo = { subscriptionTitle = "KIRO FREE", type = "Q_DEVELOPER_STANDALONE_FREE" },
+    usageBreakdownList = { {
+      resourceType = "CREDIT", currentUsage = math.floor(used), currentUsageWithPrecision = used,
+      usageLimit = limit, usageLimitWithPrecision = limit, nextDateReset = time.now() + 864000,
+      bonuses = {}, freeTrialInfo = trial,
+    } },
+  } }
+end
+
+test.case("a monthly limit spends the credits until the refill", function(t)
   t:credentials { { id = "a", data = ACCOUNT } }
   t.http:on("POST", GENERATE):reply(429, { body = '{"message":"Maximum usage reached for this month."}' })
+  t.http:on("GET", USAGE):reply(200, usage(50, 50))
 
   t:raises("insufficient_quota", function() t:chat("kiro", hello()) end)
 
-  t:equal(t:credential("a"):parked().reason, "quota exhausted")
+  t:equal(t:credential("a"):parked().reason, "credits spent")
+  t:advance("2h")
+  t:equal(t:meter("credits", { credential = "a" }).exhausted, true)
+  t:raises("insufficient_quota", function() t:chat("kiro", hello()) end)
+  t.http:expect_done()
+end)
+
+test.case("the credential test reads the credits and the plan", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("GET", CATALOG):reply(200, { json = { models = {} } })
+  t.http:on("GET", USAGE):reply(200, usage(32.84, 50, {
+    freeTrialStatus = "ACTIVE", currentUsageWithPrecision = 100, usageLimitWithPrecision = 500,
+  }))
+
+  t:equal(t:test_credential("a").status, "healthy")
+
+  local credits = t:meter("credits", { credential = "a" })
+  t:equal(credits.used, 132.84)
+  t:equal(credits.limit, 550)
+  t:equal(credits.exhausted, false)
+  t:equal(t:credential("a").billing, "subscription")
+end)
+
+test.case("an expired trial adds no credits", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("GET", USAGE):reply(200, usage(10, 50, {
+    freeTrialStatus = "EXPIRED", currentUsageWithPrecision = 500, usageLimitWithPrecision = 500,
+  }))
+
+  t:run_job("kiro", "usage")
+
+  t:equal(t:meter("credits", { credential = "a" }).remaining, 40)
+end)
+
+test.case("an answer reports the credits it used", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  local function frame(kind, payload)
+    return aws.event_stream.encode {
+      headers = { [":message-type"] = "event", [":event-type"] = kind }, payload = json.encode(payload),
+    }
+  end
+  t.http:on("POST", GENERATE):reply(200, {
+    headers = { ["content-type"] = "application/vnd.amazon.eventstream" },
+    body = frame("assistantResponseEvent", { content = "ok" })
+      .. frame("metadataEvent", { stopReason = "END_TURN" })
+      .. frame("meteringEvent", { unit = "credit", unitPlural = "credits", usage = 0.25 }),
+  })
+
+  t:equal(t:chat("kiro", hello()).choices[1].message.content, "ok")
+
+  local consumption = t:request_record().consumption
+  t:equal(consumption[1].meter, "credits")
+  t:equal(consumption[1].amount, 0.25)
 end)
 
 test.case("an oversized conversation answers context_length_exceeded", function(t)

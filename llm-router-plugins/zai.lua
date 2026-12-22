@@ -24,11 +24,13 @@ plugin.locales {
     ["zai.subtitle"] = "Create an API key on the Z.ai platform. GLM Flash models are free.",
     ["zai.open_console"] = "Open Z.ai API keys",
     ["zai.api_key"] = "API key",
+    ["zai.meter.usage"] = "Usage limit",
   },
   ru = {
     ["zai.subtitle"] = "Создайте API-ключ на платформе Z.ai. Модели GLM Flash бесплатны.",
     ["zai.open_console"] = "Открыть ключи Z.ai",
     ["zai.api_key"] = "API-ключ",
+    ["zai.meter.usage"] = "Лимит использования",
   },
 }
 
@@ -85,6 +87,7 @@ local function classify(response, try)
   if status == 429 then
     local wait = tonumber(response:header("retry-after")) or 60
     if code and CODE_QUOTA[code] then
+      try:observe("usage", { exhausted = true, resets_in = tonumber(response:header("retry-after")) })
       return try:cool(wait, { reason = "usage quota", error = errors.quota(message, { retry_after = wait }) })
     end
     return try:cool(wait, { reason = "rate limited", error = errors.rate_limit(message, { retry_after = wait }) })
@@ -150,6 +153,8 @@ end
 -- zero-cost probe (an empty prompt, no generation) shows the model exists.
 -- Limits below are the ones in docs.z.ai.
 local FREE_MODELS = { "glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash" }
+local FREE = {}
+for _, id in ipairs(FREE_MODELS) do FREE[id] = true end
 
 local SPECS = {
   ["glm-4.7-flash"] = { context = 200000, output = 131072 },
@@ -175,6 +180,7 @@ local function card_of(id)
     input_modalities = spec.vision and { "text", "image" } or { "text" },
     parameters = parameters,
     reasoning = { efforts = { "max", "none" }, enabled_by_default = true },
+    pricing = FREE[id] and { input = 0, output = 0 } or nil,
   }
 end
 
@@ -242,6 +248,11 @@ local zai = openai.provider {
   models = false,
   test_model = test_model,
 
+  -- Z.ai names a spent usage limit, but no numbers.
+  meters = {
+    usage = { title = t"zai.meter.usage", unit = "percent", scope = "credential_model", window = "none" },
+  },
+
   credentials = {
     ui.credential_form { id = "api_key", label = t"zai.api_key",
       ui.text(t"zai.subtitle"),
@@ -253,6 +264,8 @@ local zai = openai.provider {
       if key:find("%s") then error(errors.invalid_request("api_key must not contain whitespace", { param = "api_key" })) end
       return { api_key = key }
     end,
+    -- Keys pay from a prepaid balance that no API reports.
+    billing = "prepaid",
   },
 }
 -- The keyed listing has no metadata and leaves out the free models.

@@ -37,14 +37,14 @@ plugin.locales {
     ["codex.sign_in"] = "Sign in with ChatGPT",
     ["codex.sign_in.subtitle"] = "Codex signs in with your account. The sign-in stays in its container.",
     ["codex.sign_in.own_use"] = "Use only your own plan, for yourself. Do not give other people access to this provider.",
-    ["codex.meter.primary"] = "Short window",
+    ["codex.meter.primary"] = "Main window",
     ["codex.meter.secondary"] = "Weekly window",
   },
   ru = {
     ["codex.sign_in"] = "Вход через ChatGPT",
     ["codex.sign_in.subtitle"] = "Codex входит в ваш аккаунт. Вход остается в его контейнере.",
     ["codex.sign_in.own_use"] = "Используйте только свой план и только для себя. Не давайте другим людям доступ к этому провайдеру.",
-    ["codex.meter.primary"] = "Короткое окно",
+    ["codex.meter.primary"] = "Основное окно",
     ["codex.meter.secondary"] = "Недельное окно",
   },
 }

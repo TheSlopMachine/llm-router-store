@@ -63,6 +63,7 @@ plugin.locales {
     ["qwen.error.invalid_credentials"] = "Qwen rejected the email or the password.",
     ["qwen.error.blocked"] = "Qwen blocked the sign-in from this network. Try again later.",
     ["qwen.error.unavailable"] = "Qwen did not answer. Try again.",
+    ["qwen.meter.daily_model"] = "Daily model limit",
   },
   ru = {
     ["qwen.sign_in"] = "Вход",
@@ -71,6 +72,7 @@ plugin.locales {
     ["qwen.sign_in.submit"] = "Войти",
     ["qwen.field.email"] = "Email",
     ["qwen.field.password"] = "Пароль",
+    ["qwen.meter.daily_model"] = "Дневной лимит модели",
     ["qwen.error.missing_fields"] = "Введите email и пароль.",
     ["qwen.error.invalid_credentials"] = "Qwen отклонил email или пароль.",
     ["qwen.error.blocked"] = "Qwen заблокировал вход из этой сети. Повторите позже.",
@@ -1455,11 +1457,11 @@ local function serve(ctx, request, output, tool_context)
   local probe = ctx.kind == "test"
   local model, search = upstream_model(request.model)
   local tried, limited, last_issue = 0, 0, nil
-  local limits = ctx.storage("model_limit")
   for _, credential in ipairs(ctx.credentials:usable()) do
     local account = account_of(credential.data)
-    local limit_key = credential.id .. "/" .. model
-    if account ~= nil and limits:get(limit_key) ~= nil then
+    -- The "-search" variant of a model spends the limit of the model.
+    local limit = ctx.usage:meter("daily_model", { credential = credential.id, model = model })
+    if account ~= nil and limit ~= nil and limit.exhausted then
       limited = limited + 1
     elseif account ~= nil then
       tried = tried + 1
@@ -1481,8 +1483,8 @@ local function serve(ctx, request, output, tool_context)
       elseif issue.kind == "model_limit" then
         -- The account keeps serving other models.
         limited = limited + 1
-        limits:set(limit_key, true, QUOTA_PARK_SECONDS)
-        ctx.log:info("model limit reached", { credential_id = credential.id, model = model, wait = QUOTA_PARK_SECONDS })
+        credential:observe("daily_model", { exhausted = true, model = model })
+        ctx.log:info("model limit reached", { credential_id = credential.id, model = model })
       elseif PARK_SECONDS[issue.kind] ~= nil then
         local seconds = math.min(math.max(park_seconds(ctx, credential, issue.kind), 1), MAX_PARK_SECONDS)
         credential:park(seconds, { reason = issue.kind })
@@ -1807,6 +1809,12 @@ plugin.provider("qwen-web", {
     label = function(data)
       return data.email
     end,
+    billing = "free",
+  },
+
+  -- Qwen says only that the limit is reached, without numbers or a reset.
+  meters = {
+    daily_model = { title = t"qwen.meter.daily_model", unit = "requests", scope = "credential_model", window = "1d" },
   },
 
   models = list_models,

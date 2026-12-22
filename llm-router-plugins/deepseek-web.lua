@@ -640,6 +640,7 @@ plugin.provider("deepseek-web", {
     label = function(data)
       return account_id(account_of(data))
     end,
+    billing = "free",
     on_update = function(ctx, credential)
       put_account(ctx, account_of(credential.data))
     end,

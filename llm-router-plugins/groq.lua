@@ -70,6 +70,8 @@ end
 local function rate_limited(response, try)
   local body = string.lower(response.body or "")
   local daily = body:find("per day", 1, true) ~= nil or body:find("daily", 1, true) ~= nil
+  -- Only free keys are told to upgrade.
+  if body:find("upgrade to dev tier", 1, true) then try.credential:billing("free") end
   local wait = seconds_of(response:header("retry-after"))
     or seconds_of((response.body or ""):match("try again in ([%d%.hms]+)"))
     or seconds_of(response:header(daily and "x-ratelimit-reset-requests" or "x-ratelimit-reset-tokens"))

@@ -9,6 +9,7 @@ local errors = require("errors")
 local attempt = require("attempt")
 local json = require("json")
 local encoding = require("encoding")
+local time = require("time")
 local t = ui.t
 
 plugin.manifest {
@@ -26,6 +27,8 @@ plugin.locales {
     ["google.subtitle"] = "Get your API key from Google AI Studio.",
     ["google.open_studio"] = "Open AI Studio",
     ["google.api_key"] = "API key",
+    ["google.meter.daily_requests"] = "Requests per day",
+    ["google.meter.daily_tokens"] = "Input tokens per day",
     ["google.builtin_tools"] = "Built-in tools on every request",
     ["google.builtin_tools_hint"] = "Google runs these tools itself.",
     ["google.search"] = "Google Search",
@@ -40,6 +43,8 @@ plugin.locales {
     ["google.subtitle"] = "Получите API-ключ в Google AI Studio.",
     ["google.open_studio"] = "Открыть AI Studio",
     ["google.api_key"] = "API-ключ",
+    ["google.meter.daily_requests"] = "Запросы за день",
+    ["google.meter.daily_tokens"] = "Входные токены за день",
     ["google.builtin_tools"] = "Встроенные инструменты в каждом запросе",
     ["google.builtin_tools_hint"] = "Эти инструменты Google выполняет сам.",
     ["google.search"] = "Google Поиск",
@@ -299,6 +304,40 @@ local function rate_limit_wait(response)
   return clamp(wait, 1, MAX_COOLDOWN_SECONDS)
 end
 
+-- Daily quotas refill at midnight Pacific time.
+local function seconds_to_refill()
+  local hours, minutes, seconds = time.format(time.now(), "15:04:05", { zone = "America/Los_Angeles" }):match("^(%d+):(%d+):(%d+)$")
+  return 86400 - (tonumber(hours) * 3600 + tonumber(minutes) * 60 + tonumber(seconds))
+end
+
+-- Reads the QuotaFailure details of a 429. The quota id names the period
+-- and the tier: GenerateRequestsPerDayPerProjectPerModel-FreeTier. Returns
+-- true when a daily quota is spent.
+local function observe_quotas(response, try)
+  local parsed = errors.try(function()
+    return response:json()
+  end)
+  local details = type(parsed) == "table" and type(parsed.error) == "table" and parsed.error.details or nil
+  local spent = false
+  for _, detail in ipairs(type(details) == "table" and details or {}) do
+    for _, violation in ipairs(type(detail) == "table" and type(detail.violations) == "table" and detail.violations or {}) do
+      local id = tostring(violation.quotaId or "")
+      if id ~= "" then
+        try.credential:billing(id:find("FreeTier", 1, true) and "free" or "metered")
+      end
+      local limit = tonumber(violation.quotaValue)
+      if id:find("PerDay", 1, true) and limit ~= 0 then
+        local meter = id:find("Token", 1, true) and "daily_tokens" or "daily_requests"
+        try:observe(meter, {
+          exhausted = true, limit = limit, remaining = limit and 0 or nil, resets_in = seconds_to_refill(),
+        })
+        spent = true
+      end
+    end
+  end
+  return spent
+end
+
 local VERDICTS = {
   geo = function(_, try)
     return try:next_proxy {
@@ -316,6 +355,7 @@ local VERDICTS = {
     })
   end,
   free_tier = function(response, try)
+    try.credential:billing("free")
     return try:cool(rate_limit_wait(response), {
       reason = "model not on the free tier",
       error = errors.permission("the model is not available on the free tier of these keys"),
@@ -323,6 +363,12 @@ local VERDICTS = {
   end,
   rate = function(response, try)
     local wait = rate_limit_wait(response)
+    if observe_quotas(response, try) then
+      return try:cool(wait, {
+        reason = "daily quota spent",
+        error = errors.quota("Google daily quota of this model is spent", { retry_after = seconds_to_refill() }),
+      })
+    end
     return try:cool(wait, {
       reason = "rate limited",
       error = errors.rate_limit("Google rate limit reached", { retry_after = wait }),
@@ -2301,6 +2347,12 @@ plugin.provider("google", {
       end
       return values
     end,
+  },
+
+  -- Google states a daily quota only when it is spent.
+  meters = {
+    daily_requests = { title = t"google.meter.daily_requests", unit = "requests", scope = "credential_model", window = "day" },
+    daily_tokens = { title = t"google.meter.daily_tokens", unit = "input_tokens", scope = "credential_model", window = "day" },
   },
 
   models = list_models,

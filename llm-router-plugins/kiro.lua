@@ -43,6 +43,7 @@ plugin.locales {
     ["kiro.waiting"] = "Waiting for sign-in. Checks every {seconds} s.",
     ["kiro.expired"] = "The device login expired. Start again.",
     ["kiro.start_over"] = "Start over",
+    ["kiro.meter.credits"] = "Credits",
     ["kiro.manual"] = "Tokens",
     ["kiro.manual_subtitle"] = "Paste tokens from a previous login, or use device login instead.",
   },
@@ -62,6 +63,7 @@ plugin.locales {
     ["kiro.waiting"] = "Ожидание входа. Проверка каждые {seconds} с.",
     ["kiro.expired"] = "Вход устройства истек. Начните заново.",
     ["kiro.start_over"] = "Начать заново",
+    ["kiro.meter.credits"] = "Кредиты",
     ["kiro.manual"] = "Токены",
     ["kiro.manual_subtitle"] = "Вставьте токены из прошлого входа или используйте вход устройства.",
   },
@@ -81,10 +83,6 @@ local OIDC_REGION = "us-east-1"
 local BUILDER_START_URL = "https://view.awsapps.com/start"
 local ISSUER_URL = "https://identitycenter.amazonaws.com/ssoins-722374e8c3c8e6c6"
 local CONVERSATION_NAMESPACE = "34f7193f-561d-4050-bc84-9547d953d6bf"
--- A quota-exhausted account stays parked at least a week. The dashboard
--- still offers a manual unpark, for example after topping up credit.
-local QUOTA_PARK_SECONDS = 7 * 24 * 3600
-local MAX_PARK_SECONDS = 90 * 24 * 3600
 -- Kiro's 429 (AWS ThrottlingException) carries no Retry-After in practice:
 -- the AWS SDK backs off client-side. The short park only keeps the next
 -- attempt off the same account for a moment.
@@ -268,6 +266,58 @@ local function token_rejected(response)
   return response.status == 403
     and (lower:find("invalid token", 1, true) ~= nil or lower:find("bearer token", 1, true) ~= nil
       or lower:find("expired", 1, true) ~= nil)
+end
+
+-- ---------------------------------------------------------------------------
+-- Plan usage
+-- ---------------------------------------------------------------------------
+
+local function usage_get(http, credential)
+  return http:get("https://q." .. runtime_region(credential) .. ".amazonaws.com/getUsageLimits", {
+    bearer = credential.data.access_token,
+    headers = { accept = "application/json", ["user-agent"] = USER_AGENT },
+    query = { origin = "AI_EDITOR", resourceType = "AGENTIC_REQUEST", profileArn = profile_arn_for(credential) },
+    timeout = "20s",
+  })
+end
+
+-- Records the credits of the plan (checked live 2026-12-22) and shows the
+-- plan name. Active trials and bonuses add to the allowance. Returns the
+-- unix time of the next refill, or nil without a reading.
+local function observe_usage(http, credential)
+  local response = errors.try(usage_get, http, credential)
+  local body = response and response.ok and errors.try(function()
+    return response:json()
+  end)
+  if type(body) ~= "table" then
+    return nil
+  end
+  local plan = type(body.subscriptionInfo) == "table" and body.subscriptionInfo.subscriptionTitle or nil
+  if type(plan) == "string" and plan ~= "" then
+    credential:status { text = plan, tint = "neutral" }
+  end
+  for _, entry in ipairs(type(body.usageBreakdownList) == "table" and body.usageBreakdownList or {}) do
+    if entry.resourceType == "CREDIT" then
+      local used, limit = tonumber(entry.currentUsageWithPrecision), tonumber(entry.usageLimitWithPrecision)
+      if used == nil or limit == nil then
+        return nil
+      end
+      local extras = type(entry.bonuses) == "table" and entry.bonuses or {}
+      if type(entry.freeTrialInfo) == "table" then
+        extras[#extras + 1] = entry.freeTrialInfo
+      end
+      for _, extra in ipairs(extras) do
+        if (extra.status or extra.freeTrialStatus) == "ACTIVE" then
+          used = used + (tonumber(extra.currentUsageWithPrecision or extra.currentUsage) or 0)
+          limit = limit + (tonumber(extra.usageLimitWithPrecision or extra.usageLimit) or 0)
+        end
+      end
+      local resets_at = tonumber(entry.nextDateReset)
+      credential:observe("credits", { used = used, limit = limit, resets_at = resets_at })
+      return resets_at
+    end
+  end
+  return nil
 end
 
 -- The catalog of one account: cards, or nil plus the last status seen and
@@ -638,15 +688,14 @@ local function upstream_detail(body)
   return text
 end
 
-local function quota_wait(response)
-  local wait = response and tonumber(response:header("retry-after")) or nil
-  return math.min(math.max(QUOTA_PARK_SECONDS, wait or 0), MAX_PARK_SECONDS)
-end
-
-local function quota_verdict(try, response)
-  return try:cool(quota_wait(response), {
-    reason = "quota exhausted",
-    error = errors.quota("Kiro quota exhausted"),
+-- The credits meter keeps the account out until the plan refills. The short
+-- park covers an account whose meter keeps serving past its limit.
+local function quota_verdict(try)
+  local resets_at = observe_usage(try.http, try.credential)
+  try:observe("credits", { exhausted = true, resets_at = resets_at })
+  return try:cool("1h", {
+    reason = "credits spent",
+    error = errors.quota("Kiro credits are spent"),
   })
 end
 
@@ -684,8 +733,8 @@ end
 local POLICY = attempt.policy {
   [400] = rejected,
   [404] = rejected,
-  [402] = function(response, try)
-    return quota_verdict(try, response)
+  [402] = function(_, try)
+    return quota_verdict(try)
   end,
   -- An egress block answers 403 too: only a token signal refreshes.
   [403] = function(response, try)
@@ -696,7 +745,7 @@ local POLICY = attempt.policy {
   end,
   [429] = function(response, try)
     if is_quota_text(response.body) then
-      return quota_verdict(try, response)
+      return quota_verdict(try)
     end
     return rate_verdict(try, response)
   end,
@@ -708,7 +757,7 @@ local function exception_verdict(try, kind, message)
   local lower = tostring(kind):lower()
   if lower:find("throttl", 1, true) or lower:find("quota", 1, true) then
     if is_quota_text(message) then
-      return quota_verdict(try, nil)
+      return quota_verdict(try)
     end
     return rate_verdict(try, nil)
   end
@@ -852,6 +901,11 @@ local function read_stream(response, try, reply, thinking, empty)
       local input, output = tonumber(metrics.inputTokens) or 0, tonumber(metrics.outputTokens) or 0
       if input > 0 or output > 0 then
         reply:usage { input_tokens = input, output_tokens = output }
+      end
+    elseif event_type == "meteringEvent" then
+      local credits = tonumber(payload.usage)
+      if payload.unit == "credit" and credits and credits > 0 then
+        reply:consume("credits", credits)
       end
     elseif event_type == "metadataEvent" then
       if type(payload.stopReason) == "string" then
@@ -1099,6 +1153,7 @@ local function test_credential(ctx, credential)
     return "unknown", failure.message
   end
   if response.ok then
+    observe_usage(ctx.http, credential)
     return "healthy"
   end
   if token_rejected(response) then
@@ -1206,10 +1261,41 @@ plugin.provider("kiro", {
       return data
     end,
     refresh = refresh,
+    billing = "subscription",
+  },
+
+  meters = {
+    -- Plans with overage on pay 0.04 USD per extra credit.
+    credits = {
+      title = t"kiro.meter.credits", unit = "credits", scope = "credential", window = "month",
+      overage = { amount = 0.04, currency = "USD" },
+    },
   },
 
   models = list_models,
   chat = chat,
   test_credential = test_credential,
   test_model = test_model,
+
+  jobs = {
+    -- Requests count their own credits. This picks up use outside the
+    -- router, such as the Kiro IDE.
+    usage = {
+      every = "6h",
+      on_start = true,
+      timeout = "5m",
+      run = function(ctx)
+        for _, credential in ipairs(ctx.credentials:all()) do
+          if credential.state ~= "disabled" and observe_usage(ctx.http, credential) == nil then
+            local _, failure = errors.try(function()
+              credential:refresh()
+            end)
+            if failure == nil then
+              observe_usage(ctx.http, credential)
+            end
+          end
+        end
+      end,
+    },
+  },
 })

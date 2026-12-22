@@ -28,6 +28,7 @@ plugin.locales {
     ["alibaba.region"] = "Region",
     ["alibaba.region.singapore"] = "Singapore (international)",
     ["alibaba.region.beijing"] = "China (Beijing)",
+    ["alibaba.meter.free_quota"] = "Free quota",
   },
   ru = {
     ["alibaba.subtitle"] = "Создайте API-ключ в Model Studio. Ключи, модели и квоты привязаны к одному региону.",
@@ -36,6 +37,7 @@ plugin.locales {
     ["alibaba.region"] = "Регион",
     ["alibaba.region.singapore"] = "Сингапур (международный)",
     ["alibaba.region.beijing"] = "Китай (Пекин)",
+    ["alibaba.meter.free_quota"] = "Бесплатная квота",
   },
 }
 
@@ -91,6 +93,7 @@ local function classify(response, try)
     return try:next_credential { reason = "account in arrears", error = errors.payment("Alibaba Model Studio key has no credit left: " .. message) }
   end
   if refused and (contains(code, "freetier") or contains(message, "free tier", "free quota")) then
+    try:observe("free_quota", { exhausted = true })
     return try:cool("1d", { reason = "free quota spent", error = errors.quota("Alibaba Model Studio key has used up the free quota of this model: " .. message, { retry_after = "1d" }) })
   end
   if (status == 400 or status == 403) and (contains(code, "accessdenied", "access_denied", "unpurchased", "notactivated")
@@ -351,6 +354,11 @@ local alibaba = openai.provider {
   request = alibaba_body,
   models = false,
   test_model = test_model,
+
+  -- A one-time allowance per model. The amount left shows only in the console.
+  meters = {
+    free_quota = { title = t"alibaba.meter.free_quota", unit = "tokens", scope = "credential_model", window = "none" },
+  },
 
   credentials = {
     ui.credential_form { id = "api_key", label = t"alibaba.api_key",
