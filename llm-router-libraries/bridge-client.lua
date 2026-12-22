@@ -221,7 +221,9 @@ end
 --   meters        Bridge window name to { meter, reads, group }. reads
 --                 lists what the window reports reliably: "used_percent"
 --                 and "rejected". group is the meter group of a "group"
---                 meter. Unlisted windows are not observed.
+--                 meter. Unlisted windows are not observed. A function
+--                 (window) returns the entry instead, for a harness whose
+--                 window names do not tell which limit they are.
 --   billing       Billing kind the credential test sets on an account.
 --   account       The one bridge account of a keyless provider.
 --   on_rate_limit function(ctx, try, error, wait_seconds) returning a
@@ -306,10 +308,17 @@ function client.new(options)
   -- Limits
   -- -------------------------------------------------------------------------
 
+  local function meter_of(window)
+    if type(options.meters) == "function" then
+      return options.meters(window)
+    end
+    return (options.meters or {})[window.name]
+  end
+
   -- Records the windows the bridge reports as meter readings.
   function bridge.observe(credential, windows)
     for _, window in ipairs(windows or {}) do
-      local meter = (options.meters or {})[window.name]
+      local meter = meter_of(window)
       if meter ~= nil then
         local resets_at = window.resets_at
         if type(resets_at) ~= "number" or resets_at <= 0 then
@@ -345,6 +354,27 @@ function client.new(options)
     end
   end
 
+  -- The meter of the window a rate limit names. A failure carries only the
+  -- window name, so a meters function gets the window from the account.
+  local function refused_meter(ctx, slot, name)
+    if name == nil or name == "" then
+      return nil
+    end
+    local refused = { name = name }
+    if type(options.meters) == "function" then
+      local windows, failure = errors.try(bridge.limits, ctx, slot)
+      if failure then
+        ctx.log:warn("limit windows not read", { detail = failure.message })
+      end
+      for _, window in ipairs(windows or {}) do
+        if window.name == name then
+          refused = window
+        end
+      end
+    end
+    return meter_of(refused)
+  end
+
   -- -------------------------------------------------------------------------
   -- Chat
   -- -------------------------------------------------------------------------
@@ -357,7 +387,7 @@ function client.new(options)
       if options.on_rate_limit ~= nil then
         return options.on_rate_limit(ctx, try, routed, wait_of(failure))
       end
-      local meter = (options.meters or {})[failure.window or ""]
+      local meter = refused_meter(ctx, options.account or try.credential.data.account, failure.window)
       if meter ~= nil then
         -- The meter takes the account out until the window resets.
         try:observe(meter.meter, { exhausted = true, resets_in = reset_in(failure), group = meter.group })

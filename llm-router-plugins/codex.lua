@@ -6,8 +6,8 @@
 -- bridge keeps one live Codex per conversation, so a continued conversation
 -- sends only its new messages. Client tools reach Codex through a relay MCP
 -- server; the built-in tools of Codex are off. Each credential is one bridge
--- account. Codex reports two usage windows per account, which become the
--- meters primary and secondary.
+-- account. Codex reports up to two usage windows per account, primary and
+-- secondary. Their length depends on the plan, so the length picks the meter.
 local plugin = require("plugin")
 local ui = require("ui")
 local bridge_client = require("theslopmachine/bridge-client")
@@ -37,26 +37,45 @@ plugin.locales {
     ["codex.sign_in"] = "Sign in with ChatGPT",
     ["codex.sign_in.subtitle"] = "Codex signs in with your account. The sign-in stays in its container.",
     ["codex.sign_in.own_use"] = "Use only your own plan, for yourself. Do not give other people access to this provider.",
-    ["codex.meter.primary"] = "Main window",
-    ["codex.meter.secondary"] = "Weekly window",
+    ["codex.meter.five_hour"] = "5-hour limit",
+    ["codex.meter.weekly"] = "Weekly limit",
+    ["codex.meter.monthly"] = "Monthly limit",
+    ["codex.meter.other"] = "Usage limit",
   },
   ru = {
     ["codex.sign_in"] = "Вход через ChatGPT",
     ["codex.sign_in.subtitle"] = "Codex входит в ваш аккаунт. Вход остается в его контейнере.",
     ["codex.sign_in.own_use"] = "Используйте только свой план и только для себя. Не давайте другим людям доступ к этому провайдеру.",
-    ["codex.meter.primary"] = "Основное окно",
-    ["codex.meter.secondary"] = "Недельное окно",
+    ["codex.meter.five_hour"] = "Лимит на 5 часов",
+    ["codex.meter.weekly"] = "Недельный лимит",
+    ["codex.meter.monthly"] = "Месячный лимит",
+    ["codex.meter.other"] = "Лимит использования",
   },
 }
+
+local HOUR = 60
+local DAY = 24 * HOUR
+
+-- The meter of a window by its length. The ranges leave room for a reported
+-- length that is slightly off.
+local function meter_of(window)
+  local minutes = window.window_minutes or 0
+  local meter = "other"
+  if minutes > 4 * HOUR and minutes <= 6 * HOUR then
+    meter = "five_hour"
+  elseif minutes > 6 * DAY and minutes <= 8 * DAY then
+    meter = "weekly"
+  elseif minutes >= 27 * DAY and minutes <= 32 * DAY then
+    meter = "monthly"
+  end
+  return { meter = meter, reads = { "used_percent", "rejected" } }
+end
 
 local bridge = bridge_client.new {
   label = "codex",
   image = "bridge",
   billing = "subscription",
-  meters = {
-    primary = { meter = "primary", reads = { "used_percent", "rejected" } },
-    secondary = { meter = "secondary", reads = { "used_percent", "rejected" } },
-  },
+  meters = meter_of,
 }
 
 local credentials = bridge.credentials {
@@ -73,8 +92,10 @@ plugin.provider("codex", {
   models = bridge.models,
 
   meters = {
-    primary = { title = t"codex.meter.primary", unit = "percent", scope = "credential", window = "5h" },
-    secondary = { title = t"codex.meter.secondary", unit = "percent", scope = "credential", window = "7d" },
+    five_hour = { title = t"codex.meter.five_hour", unit = "percent", scope = "credential", window = "5h" },
+    weekly = { title = t"codex.meter.weekly", unit = "percent", scope = "credential", window = "7d" },
+    monthly = { title = t"codex.meter.monthly", unit = "percent", scope = "credential", window = "30d" },
+    other = { title = t"codex.meter.other", unit = "percent", scope = "credential", window = "none" },
   },
 
   chat = bridge.chat,
