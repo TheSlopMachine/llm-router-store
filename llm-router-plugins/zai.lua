@@ -35,8 +35,6 @@ plugin.locales {
 }
 
 local BASE_URL = "https://api.z.ai/api/paas/v4"
--- A key without balance or access for one model stays out of that model.
-local MODEL_ACCESS_COOLDOWN = "1h"
 
 -- Z.ai business codes (seen live unless marked): 1000 auth failed, 1211
 -- unknown model, 1214 bad input, 1210 bad parameter, 1305 overloaded (sent
@@ -72,10 +70,10 @@ local function classify(response, try)
   local lowered = string.lower(message)
   if (code and CODE_NO_BALANCE[code]) or status == 402 or lowered:find("insufficient balance", 1, true)
       or lowered:find("no resource package", 1, true) then
-    return try:cool(MODEL_ACCESS_COOLDOWN, { reason = "no balance for model", error = errors.payment("Z.ai key has no balance or package for this model: " .. message) })
+    return try:cool(nil, { reason = "no balance for model", error = errors.payment("Z.ai key has no balance or package for this model: " .. message) })
   end
   if (code and CODE_NO_ACCESS[code]) or (status == 403 and code ~= nil) then
-    return try:cool(MODEL_ACCESS_COOLDOWN, { reason = "no access to model", error = errors.permission("Z.ai key has no access to this model: " .. message) })
+    return try:cool(nil, { reason = "no access to model", error = errors.permission("Z.ai key has no access to this model: " .. message) })
   end
   if status == 403 then
     return try:next_proxy { reason = "access denied" }
@@ -85,11 +83,12 @@ local function classify(response, try)
     return try:fail(errors.overloaded("Z.ai is overloaded: " .. message, { retry_after = "5s" }))
   end
   if status == 429 then
-    local wait = tonumber(response:header("retry-after")) or 60
+    local wait = tonumber(response:header("retry-after"))
     if code and CODE_QUOTA[code] then
-      try:observe("usage", { exhausted = true, resets_in = tonumber(response:header("retry-after")) })
-      return try:cool(wait, { reason = "usage quota", error = errors.quota(message, { retry_after = wait }) })
+      try:observe("usage", { exhausted = true, resets_in = wait })
+      return try:next_credential { reason = "usage quota", error = errors.quota(message, { retry_after = wait }) }
     end
+    wait = wait or 60
     return try:cool(wait, { reason = "rate limited", error = errors.rate_limit(message, { retry_after = wait }) })
   end
   if status == 503 then

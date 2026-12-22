@@ -34,7 +34,6 @@ plugin.locales {
 }
 
 local BASE_URL = "https://api.groq.com/openai/v1"
-local TERMS_COOLDOWN = "1h"
 
 -- Groq durations: "2m59.56s", "7.66s", "250ms", "1h2m", or plain seconds.
 local function seconds_of(raw)
@@ -75,11 +74,11 @@ local function rate_limited(response, try)
   local wait = seconds_of(response:header("retry-after"))
     or seconds_of((response.body or ""):match("try again in ([%d%.hms]+)"))
     or seconds_of(response:header(daily and "x-ratelimit-reset-requests" or "x-ratelimit-reset-tokens"))
-    or 60
   if daily then
     try:observe("requests", { exhausted = true, resets_in = wait })
-    return try:cool(wait, { reason = "daily requests spent", error = errors.quota("Groq daily request limit reached", { retry_after = wait }) })
+    return try:next_credential { reason = "daily requests spent", error = errors.quota("Groq daily request limit reached", { retry_after = wait }) }
   end
+  wait = wait or 60
   return try:cool(wait, { reason = "rate limited", error = errors.rate_limit("Groq rate limit reached", { retry_after = wait }) })
 end
 
@@ -88,7 +87,7 @@ end
 local function terms_or(default)
   return function(response, try)
     if upstream_code(response) == "model_terms_required" then
-      return try:cool(TERMS_COOLDOWN, { reason = "model terms not accepted", error = TERMS_ERROR })
+      return try:cool(nil, { reason = "model terms not accepted", error = TERMS_ERROR })
     end
     return default(response, try)
   end

@@ -83,7 +83,7 @@ local POLICY = attempt.policy {
       return try:next_credential { reason = "request too large for the credit", error = errors.payment(message) }
     end
     try:observe("balance", { remaining = 0 })
-    return try:cool(tonumber(response:header("retry-after")) or "5m", { reason = "credits exhausted", error = errors.payment(message) })
+    return try:next_credential { reason = "credits exhausted", error = errors.payment(message) }
   end,
   [403] = function(response, try)
     local envelope = envelope_of(response)
@@ -91,7 +91,7 @@ local POLICY = attempt.policy {
     -- Budget and key-limit blocks name a limit_source. Guardrail blocks do
     -- not, and another key must never bypass a guardrail.
     if metadata.limit_source ~= nil then
-      local wait = seconds_until(metadata.resets_at) or "1d"
+      local wait = seconds_until(metadata.resets_at)
       return try:cool(wait, { reason = "budget limit reached", error = errors.quota(envelope.message or "OpenRouter budget exhausted", { retry_after = wait }) })
     end
     return try:fail(errors.permission(envelope.message or "OpenRouter forbade the request"))

@@ -17,9 +17,8 @@
 -- needs them.
 --
 -- The account loop is the plugin's own, not ctx:attempt: one account gets a
--- second try with a renewed token or a fresh page before it is blamed, risk
--- parks grow with a streak, and a daily model limit skips the account for
--- that model only.
+-- second try with a renewed token or a fresh page before it is blamed, and a
+-- daily model limit skips the account for that model only.
 local plugin = require("plugin")
 local ui = require("ui")
 local errors = require("errors")
@@ -98,16 +97,7 @@ local TOKEN_MARGIN_SECONDS = 60
 -- The first call of an account opens its page: up to two minutes.
 local EGRESS_TIMEOUT = "3m"
 local STREAM_TIMEOUT = "15m"
--- Parking times per outcome. Risk control blocks a burst from one account;
--- quota resets on a daily window that the API does not state.
-local RISK_PARK_SECONDS = 60
-local MAX_RISK_PARK_SECONDS = 3600
 local MEMORY_CHECK_SECONDS = 24 * 3600
--- A streak older than this is forgotten.
-local RISK_STREAK_SECONDS = 2 * 3600
-local DEFAULT_PARK_SECONDS = 60
-local QUOTA_PARK_SECONDS = 3600
-local MAX_PARK_SECONDS = 90 * 24 * 3600
 local MAX_STEERING_RETRIES = 1
 local MAX_STEERING_EXCERPT_BYTES = 4000
 local MAX_EXIT_ATTEMPTS = 3
@@ -195,10 +185,10 @@ end
 -- ---------------------------------------------------------------------------
 
 -- A problem is {kind, message, failure?}. Kinds:
---   risk, challenge, rate, quota: transient, the account parks.
+--   risk, challenge, rate, quota: transient, the account cools down.
 --   model_limit: the daily limit of one model, the account skips that model.
 --   invalid_credentials, auth: Qwen rejects the account.
---   blocked: sign-in blocked by risk control, the account parks.
+--   blocked: sign-in blocked by risk control, the account cools down.
 --   bad_request, not_found: the request itself is wrong.
 --   server, transport, unavailable: Qwen failed; no account is blamed.
 local function problem(kind, message, extra)
@@ -1435,23 +1425,9 @@ local function attempt(ctx, credential, account, model, search, request, tool_co
   return usage, completion_issue
 end
 
-local PARK_SECONDS = {
-  risk = RISK_PARK_SECONDS, challenge = RISK_PARK_SECONDS, blocked = RISK_PARK_SECONDS,
-  rate = DEFAULT_PARK_SECONDS, quota = QUOTA_PARK_SECONDS,
-}
-local RISK_KINDS = { risk = true, challenge = true, blocked = true }
-
--- Risk control escalates while an account keeps calling: each block in a
--- row doubles the park, up to an hour. An answered request resets it.
-local function park_seconds(ctx, credential, kind)
-  if not RISK_KINDS[kind] then return PARK_SECONDS[kind] end
-  local streak = ctx.storage("risk_streak"):increment(credential.id, 1, RISK_STREAK_SECONDS)
-  return math.min(RISK_PARK_SECONDS * 2 ^ (streak - 1), MAX_RISK_PARK_SECONDS)
-end
-
 -- Tries usable accounts in turn until one answers. output = {sink,
 -- delivered, reset}: after the first delivered byte a failure is final. A
--- model test is a probe: like ctx:attempt in probe mode it never parks,
+-- model test is a probe: like ctx:attempt in probe mode it never cools,
 -- rejects, sticks or records a model limit.
 local function serve(ctx, request, output, tool_context)
   local probe = ctx.kind == "test"
@@ -1468,10 +1444,7 @@ local function serve(ctx, request, output, tool_context)
       output.reset()
       local usage, issue = attempt(ctx, credential, account, model, search, request, tool_context, output)
       if issue == nil then
-        if not probe then
-          ctx.storage("risk_streak"):delete(credential.id)
-          credential:stick()
-        end
+        if not probe then credential:stick() end
         return usage
       end
       last_issue = issue
@@ -1485,10 +1458,11 @@ local function serve(ctx, request, output, tool_context)
         limited = limited + 1
         credential:observe("daily_model", { exhausted = true, model = model })
         ctx.log:info("model limit reached", { credential_id = credential.id, model = model })
-      elseif PARK_SECONDS[issue.kind] ~= nil then
-        local seconds = math.min(math.max(park_seconds(ctx, credential, issue.kind), 1), MAX_PARK_SECONDS)
-        credential:park(seconds, { reason = issue.kind })
-        ctx.log:info("credential parked", { credential_id = credential.id, wait = seconds, reason = issue.kind, detail = issue.message })
+      elseif LIMIT_KINDS[issue.kind] then
+        -- Qwen never says for how long. Risk control escalates while an
+        -- account keeps calling, so the pause must grow.
+        credential:cool(nil, { reason = issue.kind })
+        ctx.log:info("credential cooled", { credential_id = credential.id, reason = issue.kind, detail = issue.message })
       elseif issue.kind == "invalid_credentials" or issue.kind == "auth" then
         credential:reject("invalid_credentials")
       else
@@ -1496,13 +1470,13 @@ local function serve(ctx, request, output, tool_context)
       end
     end
   end
-  -- usable() skips parked accounts, so an empty list means either none is
-  -- signed in or every one waits out a park.
+  -- usable() skips closed accounts, so an empty list means either none is
+  -- signed in or every one waits.
   if tried == 0 and limited > 0 then
     error(errors.rate_limit("every Qwen account reached today's limit for " .. model .. ": pick another model"))
   end
   if tried == 0 then
-    error(errors.rate_limit("no Qwen account is available: sign one in or wait until a parked one returns"))
+    error(errors.rate_limit("no Qwen account is available: sign one in or wait until one returns"))
   end
   local reason = last_issue.kind == "risk" and "Qwen risk control blocked the request" or last_issue.message
   error(errors.rate_limit("no Qwen account accepted the request: " .. reason))

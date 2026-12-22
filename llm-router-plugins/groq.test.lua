@@ -39,10 +39,11 @@ test.case("a daily limit spends the requests meter and moves to the next key", f
 
   t:equal(result.choices[1].message.content, "second")
   local first = t.http.calls[1].headers.authorization == "Bearer gsk_aaaaaaaaaaaaaaaaaaaa" and "a" or "b"
-  local park = t:credential(first):parked()
-  t:truthy(park, "the limited key cools")
-  t:equal(park.reason, "daily requests spent")
+  t:equal(t:credential(first):blocked(), nil)
   t:equal(t:meter("requests", { credential = first, model = "llama-3.3-70b-versatile" }).exhausted, true)
+  t.http:on("POST", BASE .. "/chat/completions"):reply(200, answer("third"))
+  t:chat("groq", hello())
+  t:equal(t.http.calls[3].headers.authorization, t.http.calls[2].headers.authorization, "the next request skips the spent key")
 end)
 
 test.case("a minute limit with one key answers rate_limit", function(t)
@@ -53,7 +54,7 @@ test.case("a minute limit with one key answers rate_limit", function(t)
   local failure = t:raises("rate_limit", function() t:chat("groq", hello()) end)
 
   t:contains(failure.message, "Groq rate limit reached")
-  t:equal(t:credential("a"):parked().reason, "rate limited")
+  t:equal(t:credential("a"):blocked("llama-3.3-70b-versatile").reason, "rate limited")
 end)
 
 test.case("unaccepted model terms answer permission_denied", function(t)

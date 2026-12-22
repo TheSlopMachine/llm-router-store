@@ -33,7 +33,7 @@ test.case("account_not_found syncs the account and retries once", function(t)
   t.http:expect_done()
 end)
 
-test.case("account_quota_exhausted parks the credential", function(t)
+test.case("account_quota_exhausted closes the credential", function(t)
   t:credentials { { id = "a", data = ACCOUNT } }
   t.http:on("POST", SERVER .. "/v1/chat/completions"):reply(429, {
     headers = { ["retry-after"] = "120" },
@@ -41,7 +41,9 @@ test.case("account_quota_exhausted parks the credential", function(t)
   })
 
   t:raises("rate_limit", function() t:chat("deepseek-web", hello()) end)
-  t:equal(t:credential("a"):parked().reason, "account_quota_exhausted")
+  t:equal(t:credential("a"):blocked().reason, "account_quota_exhausted")
+  t:raises("rate_limit", function() t:chat("deepseek-web", hello()) end)
+  t.http:expect_done()
 end)
 
 test.case("test_credential reports idle account healthy", function(t)

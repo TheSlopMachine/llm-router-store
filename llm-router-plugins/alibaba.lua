@@ -89,23 +89,22 @@ local function classify(response, try)
   local refused = status == 400 or status == 403 or status == 429
   if status == 402 or ((status == 400 or status == 403) and (contains(code, "arrearage") or contains(message, "good standing", "overdue", "arrear"))) then
     -- Arrears close every model until a person tops up.
-    try.credential:park("1d", { reason = "account in arrears" })
-    return try:next_credential { reason = "account in arrears", error = errors.payment("Alibaba Model Studio key has no credit left: " .. message) }
+    return try:cool(nil, { scope = "credential", reason = "account in arrears", error = errors.payment("Alibaba Model Studio key has no credit left: " .. message) })
   end
   if refused and (contains(code, "freetier") or contains(message, "free tier", "free quota")) then
     try:observe("free_quota", { exhausted = true })
-    return try:cool("1d", { reason = "free quota spent", error = errors.quota("Alibaba Model Studio key has used up the free quota of this model: " .. message, { retry_after = "1d" }) })
+    return try:next_credential { reason = "free quota spent", error = errors.quota("Alibaba Model Studio key has used up the free quota of this model: " .. message) }
   end
   if (status == 400 or status == 403) and (contains(code, "accessdenied", "access_denied", "unpurchased", "notactivated")
       or contains(message, "not activated", "access denied", "no permission", "not authorized", "do not have access")) then
-    return try:cool("1h", { reason = "model access denied", error = errors.permission("Alibaba Model Studio key has no access to this model: " .. message) })
+    return try:cool(nil, { reason = "model access denied", error = errors.permission("Alibaba Model Studio key has no access to this model: " .. message) })
   end
   if status == 403 then
     return try:next_proxy { reason = "access denied" }
   end
   if status == 429 then
     if code == "insufficient_quota" then
-      return try:cool("1d", { reason = "quota spent", error = errors.quota(message, { retry_after = "1d" }) })
+      return try:cool(nil, { reason = "quota spent", error = errors.quota(message) })
     end
     local wait = tonumber(response:header("retry-after")) or 60
     return try:cool(wait, { reason = "rate limited", error = errors.rate_limit(message, { retry_after = wait }) })

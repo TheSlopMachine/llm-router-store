@@ -6,7 +6,7 @@
 -- every DeepSeek account of the provider. The router owns the accounts:
 -- they are its credentials. A job pushes them into the container account
 -- pool, and each request names its account in X-DS-Account, so a failure
--- parks or rejects exactly that credential.
+-- cools or rejects exactly that credential.
 local plugin = require("plugin")
 local ui = require("ui")
 local errors = require("errors")
@@ -86,10 +86,8 @@ local SIGN_IN_URL = "https://chat.deepseek.com/sign_in"
 local DEVICE_ID_COMMAND = "copy(SMSdk.getDeviceId())"
 local DEFAULT_AREA_CODE = "+86"
 local ACCOUNT_FIELDS = { "email", "mobile", "area_code", "password", "device_id" }
--- Parking time when the container gives no Retry-After.
-local DEFAULT_PARK_SECONDS = 60
--- The router parks for at most 90 days; a mute can last longer.
-local MAX_PARK_SECONDS = 90 * 24 * 3600
+-- A cooldown lasts at most 90 days; a mute can last longer.
+local MAX_WAIT_SECONDS = 90 * 24 * 3600
 
 -- The Android app identity: from a European address the CloudFront WAF
 -- challenges the web identity at sign-in and lets the app identity through.
@@ -272,16 +270,16 @@ end
 -- Chat
 -- ---------------------------------------------------------------------------
 
--- Error codes of a request pinned with X-DS-Account. "park": transient, the
+-- Error codes of a request pinned with X-DS-Account. "cool": transient, the
 -- credential waits Retry-After. "dead": DeepSeek rejects the account itself.
 local ACCOUNT_OUTCOMES = {
   account_not_found = "sync",
-  account_busy = "park",
-  account_quota_exhausted = "park",
-  account_muted = "park",
-  account_recovering = "park",
-  account_unavailable = "park",
-  account_blocked = "park",
+  account_busy = "cool",
+  account_quota_exhausted = "cool",
+  account_muted = "cool",
+  account_recovering = "cool",
+  account_unavailable = "cool",
+  account_blocked = "cool",
   account_invalid_credentials = "dead",
   account_banned = "dead",
   account_device_rejected = "dead",
@@ -357,12 +355,13 @@ local function decide(ctx)
         synced[try.credential.id] = true
         return try:retry()
       end
-      outcome = signed_in(status) and "park" or "dead"
+      outcome = signed_in(status) and "cool" or "dead"
       code = signed_in(status) and code or ("account_" .. tostring(status.failure and status.failure.kind or "rejected"))
     end
-    if outcome == "park" then
-      local wait = tonumber(response:header("retry-after")) or DEFAULT_PARK_SECONDS
-      return try:cool(math.min(math.max(wait, 1), MAX_PARK_SECONDS), {
+    if outcome == "cool" then
+      local wait = tonumber(response:header("retry-after"))
+      wait = wait and math.min(math.max(wait, 1), MAX_WAIT_SECONDS)
+      return try:cool(wait, {
         reason = code,
         error = errors.rate_limit("no DeepSeek account accepted the request", { retry_after = wait }),
       })

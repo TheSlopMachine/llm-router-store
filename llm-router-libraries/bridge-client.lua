@@ -5,7 +5,7 @@
 -- A credential is one bridge account: { account = slot, email }. The
 -- sign-in stays inside the container; the router keeps only the slot name.
 -- Each attempt sends exactly one account, so the router's attempt loop
--- decides failover, parks and sticky conversations, and the bridge keeps
+-- decides failover, cooldowns and sticky conversations, and the bridge keeps
 -- the live session of that account.
 local library = require("library")
 local ui = require("ui")
@@ -166,13 +166,15 @@ local function failure_of(body, status)
   return { code = "upstream_error", message = "the bridge answered status " .. tostring(status) }
 end
 
--- Seconds until the failure's reset, within the router's park bounds.
+-- Seconds until the failure's reset, within the router's bounds, or nil when
+-- the bridge names none.
+local function reset_in(failure)
+  if type(failure.reset_at) ~= "number" or failure.reset_at <= time.now() then return nil end
+  return math.min(math.max(math.ceil(failure.reset_at - time.now()), 1), MAX_WAIT_SECONDS)
+end
+
 local function wait_of(failure)
-  local wait = DEFAULT_WAIT_SECONDS
-  if type(failure.reset_at) == "number" and failure.reset_at > time.now() then
-    wait = math.ceil(failure.reset_at - time.now())
-  end
-  return math.min(math.max(wait, 1), MAX_WAIT_SECONDS)
+  return reset_in(failure) or DEFAULT_WAIT_SECONDS
 end
 
 -- The router error of a bridge failure.
@@ -358,7 +360,7 @@ function client.new(options)
       local meter = (options.meters or {})[failure.window or ""]
       if meter ~= nil then
         -- The meter takes the account out until the window resets.
-        try:observe(meter.meter, { exhausted = true, resets_in = wait_of(failure), group = meter.group })
+        try:observe(meter.meter, { exhausted = true, resets_in = reset_in(failure), group = meter.group })
         return try:next_credential { reason = "limit window " .. failure.window, error = routed }
       end
       return try:cool(wait_of(failure), { reason = "rate limited", error = routed })
@@ -367,7 +369,7 @@ function client.new(options)
       return try:reject("sign in again")
     end
     if code == "billing" then
-      return try:cool("1d", { reason = "billing", error = routed })
+      return try:cool(nil, { scope = "credential", reason = "billing", error = routed })
     end
     if code == "busy" then
       return try:next_credential { reason = "busy", error = routed }

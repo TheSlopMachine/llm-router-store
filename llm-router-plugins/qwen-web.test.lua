@@ -46,7 +46,7 @@ test.case("a daily model limit keeps the account for other models", function(t)
 
   t:raises("rate_limit", function() t:chat("qwen-web", request) end)
 
-  t:equal(t:credential("a"):parked(), nil)
+  t:equal(t:credential("a"):blocked(), nil)
   t:equal(t:credential("a").billing, "free")
   t:equal(t:meter("daily_model", { credential = "a", model = "qwen3-max" }).exhausted, true)
   request.model = "qwen3-max-search"

@@ -63,27 +63,29 @@ test.case("forced thinking cannot be turned off", function(t)
   t:contains(failure.message, "supported: max")
 end)
 
-test.case("arrears park the key for every model", function(t)
+test.case("arrears close the key for every model", function(t)
   t:credentials { { id = "a", data = { api_key = KEY } } }
   t.http:on("POST", SINGAPORE .. "/compatible-mode/v1/chat/completions")
     :reply(400, { json = { error = { code = "Arrearage", message = "Access denied, please make sure your account is in good standing." } } })
 
   t:raises("payment_required", function() t:chat("alibaba", hello()) end)
 
-  local park = t:credential("a"):parked("")
-  t:truthy(park, "a whole-key park")
-  t:equal(park.reason, "account in arrears")
+  local block = t:credential("a"):blocked()
+  t:equal(block.reason, "account in arrears")
+  t:equal(block.model, nil)
 end)
 
-test.case("a spent free quota cools the key for the model", function(t)
+test.case("a spent free quota closes the key for the model", function(t)
   t:credentials { { id = "a", data = { api_key = KEY } } }
   t.http:on("POST", SINGAPORE .. "/compatible-mode/v1/chat/completions")
     :reply(403, { json = { error = { code = "AllocationQuota.FreeTierOnly", message = "The free tier of the model has been exhausted." } } })
 
   t:raises("insufficient_quota", function() t:chat("alibaba", hello()) end)
 
-  t:equal(t:credential("a"):parked().reason, "free quota spent")
+  t:equal(t:credential("a"):blocked(), nil)
   t:equal(t:meter("free_quota", { credential = "a", model = "qwen-plus" }).exhausted, true)
+  t:raises("insufficient_quota", function() t:chat("alibaba", hello()) end)
+  t:equal(#t.http.calls, 1, "the second request skips the key")
 end)
 
 test.case("the catalog describes the keyed listing", function(t)

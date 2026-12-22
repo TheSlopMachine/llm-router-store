@@ -50,22 +50,24 @@ test.case("overload fails without touching the key", function(t)
   t:credentials { { id = "a", data = { api_key = KEY } } }
   t.http:on("POST", BASE .. "/chat/completions"):reply(business(429, "1305", "busy"))
   t:raises("overloaded", function() t:chat("zai", hello()) end)
-  t:equal(t:credential("a"):parked(), nil)
+  t:equal(t:credential("a"):blocked(), nil)
 end)
 
 test.case("no balance cools the key for the model", function(t)
   t:credentials { { id = "a", data = { api_key = KEY } } }
   t.http:on("POST", BASE .. "/chat/completions"):reply(business(429, "1113", "Insufficient balance"))
   t:raises("payment_required", function() t:chat("zai", hello()) end)
-  t:equal(t:credential("a"):parked().reason, "no balance for model")
+  t:equal(t:credential("a"):blocked("glm-4.6").reason, "no balance for model")
 end)
 
 test.case("a usage quota answers insufficient_quota", function(t)
   t:credentials { { id = "a", data = { api_key = KEY } } }
   t.http:on("POST", BASE .. "/chat/completions"):reply(business(429, "1308", "quota"))
   t:raises("insufficient_quota", function() t:chat("zai", hello()) end)
-  t:equal(t:credential("a"):parked().reason, "usage quota")
+  t:equal(t:credential("a"):blocked(), nil)
   t:equal(t:meter("usage", { credential = "a", model = "glm-4.6" }).exhausted, true)
+  t:raises("insufficient_quota", function() t:chat("zai", hello()) end)
+  t:equal(#t.http.calls, 1, "the second request skips the key")
   t:equal(t:credential("a").billing, "prepaid")
 end)
 

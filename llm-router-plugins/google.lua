@@ -64,8 +64,6 @@ local MAX_INLINE_AUDIO_BYTES = 14 * 1024 * 1024 -- inline request payloads cap n
 local MAX_IMAGES_PER_CALL = 10
 
 local DEFAULT_COOLDOWN_SECONDS = 60
-local DAILY_COOLDOWN_SECONDS = 900
-local ZERO_QUOTA_COOLDOWN_SECONDS = 3600
 local MAX_COOLDOWN_SECONDS = 86400
 
 -- Gemini is served in most countries (not RU, BY, CN, IR and a few others).
@@ -266,9 +264,14 @@ local function judge(response)
 end
 
 -- Wait before retrying a 429: Retry-After, then Google's RetryInfo detail,
--- then the "retry in 12.3s" sentence. Daily and zero quotas wait longer.
+-- then the "retry in 12.3s" sentence. These hints say nothing about a daily
+-- or a zero quota: nil then.
 local function rate_limit_wait(response)
   local body = response.body or ""
+  local lower = body:lower()
+  if body:find('"quotaValue"%s*:%s*"0"') or lower:find("perday", 1, true) or lower:find("per day", 1, true) then
+    return nil
+  end
   local wait = tonumber(response:header("retry-after"))
   if wait ~= nil and wait <= 0 then
     wait = nil
@@ -294,14 +297,7 @@ local function rate_limit_wait(response)
       wait = (unit == "ms") and (amount / 1000) or amount
     end
   end
-  wait = math.ceil(wait or DEFAULT_COOLDOWN_SECONDS)
-  local lower = body:lower()
-  if body:find('"quotaValue"%s*:%s*"0"') then
-    wait = math.max(wait, ZERO_QUOTA_COOLDOWN_SECONDS)
-  elseif lower:find("perday", 1, true) or lower:find("per day", 1, true) then
-    wait = math.max(wait, DAILY_COOLDOWN_SECONDS)
-  end
-  return clamp(wait, 1, MAX_COOLDOWN_SECONDS)
+  return clamp(math.ceil(wait or DEFAULT_COOLDOWN_SECONDS), 1, MAX_COOLDOWN_SECONDS)
 end
 
 -- Daily quotas refill at midnight Pacific time.
@@ -349,26 +345,26 @@ local VERDICTS = {
     return try:reject("Google rejected the api key")
   end,
   forbidden = function(response, try)
-    return try:cool("5m", {
+    return try:cool(nil, {
       reason = "model forbidden for this key",
       error = errors.permission("Google denied this key access to the model: " .. upstream_message(response)),
     })
   end,
-  free_tier = function(response, try)
+  free_tier = function(_, try)
     try.credential:billing("free")
-    return try:cool(rate_limit_wait(response), {
+    return try:cool(nil, {
       reason = "model not on the free tier",
       error = errors.permission("the model is not available on the free tier of these keys"),
     })
   end,
   rate = function(response, try)
-    local wait = rate_limit_wait(response)
     if observe_quotas(response, try) then
-      return try:cool(wait, {
+      return try:next_credential {
         reason = "daily quota spent",
         error = errors.quota("Google daily quota of this model is spent", { retry_after = seconds_to_refill() }),
-      })
+      }
     end
+    local wait = rate_limit_wait(response)
     return try:cool(wait, {
       reason = "rate limited",
       error = errors.rate_limit("Google rate limit reached", { retry_after = wait }),
@@ -380,7 +376,7 @@ local VERDICTS = {
     )
   end,
   gone = function(_, try)
-    return try:cool("1d", {
+    return try:cool(nil, {
       reason = "model no longer available",
       error = errors.model_not_found("the model is no longer available to these keys"),
     })

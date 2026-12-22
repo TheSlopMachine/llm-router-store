@@ -39,18 +39,19 @@ local PUBLIC_MODELS_URL = "https://api.cerebras.ai/public/v1/models"
 -- the key for that model only. A daily limit is the "requests" meter.
 local function rate_limited(response, try)
   local message = errors.from_response(response).message
-  local wait = tonumber(response:header("retry-after")) or openai.wait(response) or 60
+  local wait = tonumber(response:header("retry-after")) or openai.wait(response)
   if string.lower(message):find("day", 1, true) then
     try:observe("requests", { exhausted = true, resets_in = wait })
-    return try:cool(wait, { reason = "daily requests spent", error = errors.quota(message, { retry_after = wait }) })
+    return try:next_credential { reason = "daily requests spent", error = errors.quota(message, { retry_after = wait }) }
   end
+  wait = wait or 60
   return try:cool(wait, { reason = "rate limited", error = errors.rate_limit(message, { retry_after = wait }) })
 end
 
 local POLICY = attempt.policy {
   -- The account ran out of credit: topping up needs a person.
   [402] = function(response, try)
-    return try:cool("1d", { reason = "credit exhausted", error = errors.payment("Cerebras key has no credit left: " .. errors.from_response(response).message) })
+    return try:cool(nil, { scope = "credential", reason = "credit exhausted", error = errors.payment("Cerebras key has no credit left: " .. errors.from_response(response).message) })
   end,
   [429] = rate_limited,
 }

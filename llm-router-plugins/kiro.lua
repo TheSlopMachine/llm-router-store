@@ -84,9 +84,9 @@ local BUILDER_START_URL = "https://view.awsapps.com/start"
 local ISSUER_URL = "https://identitycenter.amazonaws.com/ssoins-722374e8c3c8e6c6"
 local CONVERSATION_NAMESPACE = "34f7193f-561d-4050-bc84-9547d953d6bf"
 -- Kiro's 429 (AWS ThrottlingException) carries no Retry-After in practice:
--- the AWS SDK backs off client-side. The short park only keeps the next
+-- the AWS SDK backs off client-side. The short cooldown only keeps the next
 -- attempt off the same account for a moment.
-local RATE_LIMIT_PARK_SECONDS = 5
+local RATE_LIMIT_SECONDS = 5
 
 local function oidc_url(path)
   return "https://oidc." .. OIDC_REGION .. ".amazonaws.com/" .. path
@@ -282,15 +282,16 @@ local function usage_get(http, credential)
 end
 
 -- Records the credits of the plan (checked live 2026-12-22) and shows the
--- plan name. Active trials and bonuses add to the allowance. Returns the
--- unix time of the next refill, or nil without a reading.
-local function observe_usage(http, credential)
+-- plan name. Active trials and bonuses add to the allowance. `refused` is
+-- true when Kiro just turned a request down for its credits. Returns whether
+-- there was a reading.
+local function observe_usage(http, credential, refused)
   local response = errors.try(usage_get, http, credential)
   local body = response and response.ok and errors.try(function()
     return response:json()
   end)
   if type(body) ~= "table" then
-    return nil
+    return false
   end
   local plan = type(body.subscriptionInfo) == "table" and body.subscriptionInfo.subscriptionTitle or nil
   if type(plan) == "string" and plan ~= "" then
@@ -300,7 +301,7 @@ local function observe_usage(http, credential)
     if entry.resourceType == "CREDIT" then
       local used, limit = tonumber(entry.currentUsageWithPrecision), tonumber(entry.usageLimitWithPrecision)
       if used == nil or limit == nil then
-        return nil
+        return false
       end
       local extras = type(entry.bonuses) == "table" and entry.bonuses or {}
       if type(entry.freeTrialInfo) == "table" then
@@ -312,12 +313,11 @@ local function observe_usage(http, credential)
           limit = limit + (tonumber(extra.usageLimitWithPrecision or extra.usageLimit) or 0)
         end
       end
-      local resets_at = tonumber(entry.nextDateReset)
-      credential:observe("credits", { used = used, limit = limit, resets_at = resets_at })
-      return resets_at
+      credential:observe("credits", { used = used, limit = limit, resets_at = tonumber(entry.nextDateReset), exhausted = refused })
+      return true
     end
   end
-  return nil
+  return false
 end
 
 -- The catalog of one account: cards, or nil plus the last status seen and
@@ -688,20 +688,20 @@ local function upstream_detail(body)
   return text
 end
 
--- The credits meter keeps the account out until the plan refills. The short
--- park covers an account whose meter keeps serving past its limit.
+-- The credits meter keeps the account out until the plan refills.
 local function quota_verdict(try)
-  local resets_at = observe_usage(try.http, try.credential)
-  try:observe("credits", { exhausted = true, resets_at = resets_at })
-  return try:cool("1h", {
+  if not observe_usage(try.http, try.credential, true) then
+    try:observe("credits", { exhausted = true })
+  end
+  return try:next_credential {
     reason = "credits spent",
     error = errors.quota("Kiro credits are spent"),
-  })
+  }
 end
 
 local function rate_verdict(try, response)
   local wait = response and tonumber(response:header("retry-after")) or nil
-  wait = (wait and wait > 0) and math.floor(wait) or RATE_LIMIT_PARK_SECONDS
+  wait = (wait and wait > 0) and math.floor(wait) or RATE_LIMIT_SECONDS
   return try:cool(wait, {
     reason = "rate limited",
     error = errors.rate_limit("Kiro rate limited", { retry_after = wait }),
@@ -752,7 +752,7 @@ local POLICY = attempt.policy {
 }
 
 -- The verdict of an AWS exception frame inside a 200 stream, so an in-stream
--- failure gets the same park and failover as a status one.
+-- failure gets the same verdict as a status one.
 local function exception_verdict(try, kind, message)
   local lower = tostring(kind):lower()
   if lower:find("throttl", 1, true) or lower:find("quota", 1, true) then
@@ -1286,7 +1286,7 @@ plugin.provider("kiro", {
       timeout = "5m",
       run = function(ctx)
         for _, credential in ipairs(ctx.credentials:all()) do
-          if credential.state ~= "disabled" and observe_usage(ctx.http, credential) == nil then
+          if credential.state ~= "disabled" and not observe_usage(ctx.http, credential) then
             local _, failure = errors.try(function()
               credential:refresh()
             end)

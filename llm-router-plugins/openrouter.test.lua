@@ -37,7 +37,7 @@ test.case("the reported cost reaches the request record", function(t)
   t:equal(record.usage.prompt_tokens, 10)
 end)
 
-test.case("spent credits empty the balance and cool the key", function(t)
+test.case("spent credits empty the balance and close the key", function(t)
   t:credentials { { id = "a", data = { api_key = KEY_A } }, { id = "b", data = { api_key = KEY_B } } }
   t.http:on("POST", BASE .. "/chat/completions")
     :reply(failure(402, "Insufficient credits"))
@@ -46,8 +46,11 @@ test.case("spent credits empty the balance and cool the key", function(t)
   t:chat("openrouter", hello())
 
   local first = first_and_second(t)
-  t:equal(t:credential(first):parked().reason, "credits exhausted")
+  t:equal(t:credential(first):blocked(), nil)
   t:equal(t:meter("balance", { credential = first }).remaining, 0)
+  t.http:on("POST", BASE .. "/chat/completions"):reply(200, answer("ok"))
+  t:chat("openrouter", hello())
+  t:equal(t.http.calls[3].headers.authorization, t.http.calls[2].headers.authorization, "the next request skips the spent key")
 end)
 
 test.case("the daily limit of free models leaves the key to paid models", function(t)
@@ -81,7 +84,7 @@ test.case("a request too large for the credit moves on without a cooldown", func
   t:chat("openrouter", hello())
 
   local first = first_and_second(t)
-  t:equal(t:credential(first):parked(), nil)
+  t:equal(t:credential(first):blocked(), nil)
 end)
 
 test.case("a key budget cools until its reset", function(t)
@@ -91,7 +94,7 @@ test.case("a key budget cools until its reset", function(t)
 
   t:raises("insufficient_quota", function() t:chat("openrouter", hello()) end)
 
-  t:equal(t:credential("a"):parked().reason, "budget limit reached")
+  t:equal(t:credential("a"):blocked().reason, "budget limit reached")
 end)
 
 test.case("a guardrail block never tries another key", function(t)
@@ -111,7 +114,7 @@ test.case("a provider failure is upstream, not the key", function(t)
   local raised = t:raises("upstream_error", function() t:chat("openrouter", hello()) end)
 
   t:contains(raised.message, "backend exploded")
-  t:equal(t:credential("a"):parked(), nil)
+  t:equal(t:credential("a"):blocked(), nil)
 end)
 
 test.case("a credential test reads the balance", function(t)

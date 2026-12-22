@@ -34,14 +34,16 @@ test.case("the body keeps known fields and sends reasoning back", function(t)
   t:equal(body.messages[2].reasoning_content, nil)
 end)
 
-test.case("no credit cools the key for a day", function(t)
+test.case("no credit closes the whole key", function(t)
   t:credentials { { id = "a", data = { api_key = KEY } } }
   t.http:on("POST", BASE .. "/chat/completions"):reply(402, { json = { message = "Payment required" } })
 
   local failure = t:raises("payment_required", function() t:chat("cerebras", hello()) end)
 
   t:contains(failure.message, "no credit left")
-  t:equal(t:credential("a"):parked().reason, "credit exhausted")
+  local block = t:credential("a"):blocked()
+  t:equal(block.reason, "credit exhausted")
+  t:equal(block.model, nil)
 end)
 
 test.case("a daily limit spends the requests meter", function(t)
@@ -52,7 +54,9 @@ test.case("a daily limit spends the requests meter", function(t)
   t:raises("insufficient_quota", function() t:chat("cerebras", hello()) end)
 
   t:equal(t:meter("requests", { credential = "a", model = "llama-3.3-70b" }).exhausted, true)
-  t:equal(t:credential("a"):parked().reason, "daily requests spent")
+  t:equal(t:credential("a"):blocked(), nil)
+  t:raises("insufficient_quota", function() t:chat("cerebras", hello()) end)
+  t:equal(#t.http.calls, 1, "the second request skips the key")
 end)
 
 test.case("an unsupported effort is refused", function(t)

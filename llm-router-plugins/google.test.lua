@@ -36,7 +36,7 @@ test.case("a 429 cools the key for the model and moves to the next key", functio
 
   t:equal(response.choices[1].message.content, "from second")
   local first = t.http.calls[1].headers["x-goog-api-key"] == KEY and "a" or "b"
-  t:equal(t:credential(first):parked().reason, "rate limited")
+  t:equal(t:credential(first):blocked("gemini-2.5-flash").reason, "rate limited")
   t.http:expect_done()
 end)
 
@@ -60,6 +60,9 @@ test.case("a daily quota spends the meter of the model until midnight", function
   t:equal(state.limit, 250)
   t:equal(state.exhausted, true)
   t:truthy(state.resets_at - state.observed_at <= 86400, "resets within a day")
+  t:equal(t:credential("a"):blocked(), nil)
+  t:raises("insufficient_quota", function() t:chat("google", hello()) end)
+  t:equal(#t.http.calls, 1, "the second request skips the key")
   t:equal(t:credential("a").billing, "free")
 end)
 
@@ -74,13 +77,13 @@ test.case("a minute quota of a paid key leaves the daily meter alone", function(
   t:equal(t:credential("a").billing, "metered")
 end)
 
-test.case("a free-tier zero quota parks for an hour", function(t)
+test.case("a free-tier zero quota closes the model of the key", function(t)
   t:credentials { { id = "a", data = { api_key = KEY } } }
   t.http:on("POST", BASE .. "/models/gemini-2.5-pro:generateContent")
     :reply(429, { json = { error = { message = "Quota exceeded for free_tier, limit: 0" } } })
 
   t:raises("permission_denied", function() t:chat("google", hello("gemini-2.5-pro")) end)
-  t:equal(t:credential("a"):parked().reason, "model not on the free tier")
+  t:equal(t:credential("a"):blocked("gemini-2.5-pro").reason, "model not on the free tier")
 end)
 
 test.case("a bad key is rejected on chat", function(t)
