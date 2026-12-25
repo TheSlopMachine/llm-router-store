@@ -676,7 +676,7 @@ function client.new(options)
             gap = "group",
             ui.text { t"bridge-client.sign_in.step_device_code", tint = "neutral" },
             ui.hstack { gap = "section", align = "center",
-              ui.qr { value = state.url, size = 144 },
+              ui.qr { value = state.url, size = 112 },
               ui.vstack { gap = "group",
                 ui.code { state.user_code, label = t"bridge-client.sign_in.device_code", copy = true },
                 ui.link { t"bridge-client.sign_in.open", url = state.url, style = "button" },
@@ -684,7 +684,7 @@ function client.new(options)
             },
             ui.progress { t"bridge-client.sign_in.waiting" },
             ui.interval { key = "check", every = "5s", on_tick = "check" },
-            ui.button { t"bridge-client.sign_in.start_over", style = "plain", on_click = "restart" },
+            ui.button { t"bridge-client.sign_in.start_over", on_click = "restart" },
           }
         end
         if state.step == "code" then
@@ -695,7 +695,7 @@ function client.new(options)
             ui.text { t"bridge-client.sign_in.step_open", tint = "neutral" },
             ui.link { t"bridge-client.sign_in.open", url = state.url, style = "button" },
             ui.input { bind = "code", label = t"bridge-client.sign_in.code", hint = t"bridge-client.sign_in.step_paste_code", required = true },
-            ui.button { t"bridge-client.sign_in.start_over", style = "plain", on_click = "restart" },
+            ui.button { t"bridge-client.sign_in.start_over", on_click = "restart" },
             ui.button { t"bridge-client.sign_in.submit", style = "primary", on_click = "submit", busy = true },
           }
         end

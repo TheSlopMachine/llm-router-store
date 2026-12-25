@@ -134,3 +134,24 @@ test.case("credential form enforces minimum length and no whitespace", function(
   view:click("save")
   t:contains(view.error, "whitespace")
 end)
+
+test.case("built-in tools mix with function tools automatically on Gemini 3+", function(t)
+  t:credentials { { id = "a", data = { api_key = KEY } } }
+  t:settings { google_tools = { "googleSearch" } }
+
+  local fn = { { type = "function", ["function"] = { name = "lookup", parameters = { type = "object", properties = {} } } } }
+
+  t.http:on("POST", BASE .. "/models/gemini-3-flash:generateContent"):reply(200, { json = gemini_reply("ok3") })
+  t:chat("google", { model = "gemini-3-flash", messages = { { role = "user", content = "hi" } }, tools = fn })
+  local tools3 = t.http.calls[1].json.tools
+  t:equal(#tools3, 2)
+  t:truthy(tools3[1].functionDeclarations)
+  t:truthy(tools3[2].googleSearch)
+
+  t.http:on("POST", BASE .. "/models/gemini-2.5-flash:generateContent"):reply(200, { json = gemini_reply("ok25") })
+  t:chat("google", { model = "gemini-2.5-flash", messages = { { role = "user", content = "hi" } }, tools = fn })
+  local tools25 = t.http.calls[2].json.tools
+  t:equal(#tools25, 1)
+  t:truthy(tools25[1].functionDeclarations)
+  t.http:expect_done()
+end)

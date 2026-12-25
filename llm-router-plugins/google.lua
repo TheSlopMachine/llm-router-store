@@ -29,15 +29,9 @@ plugin.locales {
     ["google.api_key"] = "API key",
     ["google.meter.daily_requests"] = "Requests per day",
     ["google.meter.daily_tokens"] = "Input tokens per day",
-    ["google.builtin_tools"] = "Built-in tools on every request",
-    ["google.builtin_tools_hint"] = "Google runs these tools itself.",
-    ["google.search"] = "Google Search",
+    ["google.search"] = "Web search",
     ["google.code_execution"] = "Code execution",
     ["google.url_context"] = "URL context",
-    ["google.mix_builtin_tools"] = "Allow built-in tools next to function tools",
-    ["google.mix_builtin_tools_hint"] = "Gemini 3 and later only.",
-    ["google.signature_in_tool_id"] = "Carry thought signatures in tool call ids",
-    ["google.signature_in_tool_id_hint"] = "Keeps Gemini 3 tool calls working with clients that drop unknown fields.",
   },
   ru = {
     ["google.subtitle"] = "Получите API-ключ в Google AI Studio.",
@@ -45,15 +39,9 @@ plugin.locales {
     ["google.api_key"] = "API-ключ",
     ["google.meter.daily_requests"] = "Запросы за день",
     ["google.meter.daily_tokens"] = "Входные токены за день",
-    ["google.builtin_tools"] = "Встроенные инструменты в каждом запросе",
-    ["google.builtin_tools_hint"] = "Эти инструменты Google выполняет сам.",
-    ["google.search"] = "Google Поиск",
+    ["google.search"] = "Веб-поиск",
     ["google.code_execution"] = "Выполнение кода",
     ["google.url_context"] = "Контекст URL",
-    ["google.mix_builtin_tools"] = "Разрешить встроенные инструменты рядом с функциями",
-    ["google.mix_builtin_tools_hint"] = "Только Gemini 3 и новее.",
-    ["google.signature_in_tool_id"] = "Передавать подписи размышлений в id вызовов инструментов",
-    ["google.signature_in_tool_id_hint"] = "Сохраняет работу вызовов инструментов Gemini 3 с клиентами, которые отбрасывают неизвестные поля.",
   },
 }
 
@@ -1081,8 +1069,7 @@ local SEARCH_TOOL_NAMES = { web_search = true, google_search = true }
 -- declarations cannot share a request (400 "Multiple tools are supported
 -- only when they are all search tools"). When function tools are present, a
 -- client-declared web_search stays an ordinary function the client runs,
--- and built-in tools are skipped unless the operator allowed mixing on a
--- Gemini 3+ model.
+-- and built-in tools are included only on Gemini 3+ models.
 local function build_tools(request, settings, model)
   local declarations, search_named = {}, {}
   for _, tool in ipairs(request.tools or {}) do
@@ -1121,7 +1108,7 @@ local function build_tools(request, settings, model)
   for _, name in ipairs(settings.google_tools or {}) do
     add_native(name)
   end
-  if #declarations > 0 and #native > 0 and not (settings.mix_builtin_tools and is_gemini3(model)) then
+  if #declarations > 0 and #native > 0 and not is_gemini3(model) then
     native = {}
   end
 
@@ -2092,7 +2079,7 @@ local function chat(ctx, request, reply)
     stream = request.stream,
     timeout = request.stream and "15m" or "5m",
     read = function(response, try)
-      return read_answer(response, try, reply, settings.signature_in_tool_id, request.stream, empty)
+      return read_answer(response, try, reply, true, request.stream, empty)
     end,
   })
 end
@@ -2316,25 +2303,41 @@ plugin.provider("google", {
   },
 
   settings = {
-    view = ui.settings_form {
-      ui.multiselect {
-        bind = "google_tools",
-        label = t"google.builtin_tools",
-        hint = t"google.builtin_tools_hint",
-        options = {
-          { "googleSearch", t"google.search" },
-          { "codeExecution", t"google.code_execution" },
-          { "urlContext", t"google.url_context" },
-        },
+    view = ui.view("settings", {
+      init = function(_, props)
+        local stored = (props and props.settings) or {}
+        local enabled = {}
+        for _, name in ipairs(stored.google_tools or {}) do
+          enabled[name] = true
+        end
+        return {
+          googleSearch = enabled.googleSearch == true,
+          codeExecution = enabled.codeExecution == true,
+          urlContext = enabled.urlContext == true,
+        }
+      end,
+      render = function()
+        return ui.vstack {
+          gap = "default",
+          ui.switch { bind = "googleSearch", label = t"google.search", on_change = "save" },
+          ui.switch { bind = "codeExecution", label = t"google.code_execution", on_change = "save" },
+          ui.switch { bind = "urlContext", label = t"google.url_context", on_change = "save" },
+        }
+      end,
+      actions = {
+        save = function(view)
+          local state = view.state
+          local tools = {}
+          if state.googleSearch then tools[#tools + 1] = "googleSearch" end
+          if state.codeExecution then tools[#tools + 1] = "codeExecution" end
+          if state.urlContext then tools[#tools + 1] = "urlContext" end
+          view:save_settings {
+            google_tools = json.array(tools),
+          }
+        end,
       },
-      ui.switch { bind = "mix_builtin_tools", label = t"google.mix_builtin_tools", hint = t"google.mix_builtin_tools_hint" },
-      ui.switch {
-        bind = "signature_in_tool_id",
-        label = t"google.signature_in_tool_id",
-        hint = t"google.signature_in_tool_id_hint",
-      },
-    },
-    defaults = { google_tools = json.array({}), mix_builtin_tools = false, signature_in_tool_id = true },
+    }),
+    defaults = { google_tools = json.array({}) },
     validate = function(_, values)
       for _, name in ipairs(values.google_tools or {}) do
         if not BUILTIN_TOOLS[name] then

@@ -1029,7 +1029,7 @@ local device_login = ui.view("device_login", {
       gap = "group",
       ui.text { t"kiro.complete_subtitle", tint = "neutral" },
       ui.hstack { gap = "section", align = "center",
-        ui.qr { value = state.verification_url, size = 144 },
+        ui.qr { value = state.verification_url, size = 112 },
         ui.vstack { gap = "group",
           ui.code { state.user_code, label = t"kiro.device_code", copy = true },
           ui.link { t"kiro.open_verify", url = state.verification_url, style = "button" },
@@ -1038,7 +1038,7 @@ local device_login = ui.view("device_login", {
       ui.progress { t("kiro.waiting", { seconds = state.interval }) },
       ui.interval { key = "poll", every = state.interval, on_tick = "poll" },
       ui.timeout { key = "expiry", at = state.expires_at, on_fire = "expired" },
-      ui.button { t"kiro.start_over", style = "plain", on_click = "restart" },
+      ui.button { t"kiro.start_over", on_click = "restart" },
     }
   end,
 
