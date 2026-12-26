@@ -305,13 +305,14 @@ end
 
 local function api_test_model(ctx, model, credentials)
   local collected = text.buffer()
+  local last_usage = nil
   local probe = {
     text = function(_, value) collected:add(value) end,
     reasoning = function() end,
     tool_call = function() return 0 end,
     tool_arguments = function() end,
     annotation = function() end,
-    usage = function() end,
+    usage = function(_, value) last_usage = value end,
     finish = function() end,
   }
   local body = api_body { model = model.name, messages = { { role = "user", content = "Reply with OK." } }, max_tokens = 16 }
@@ -329,28 +330,28 @@ local function api_test_model(ctx, model, credentials)
   end
   local answer = collected:result()
   if answer == "" then
-    return "unhealthy", "the answer has no content"
+    return "unhealthy", "the answer has no content", nil, last_usage
   end
-  return "healthy", nil, text.truncate(answer, 60)
+  return "healthy", nil, text.truncate(answer, 60), last_usage
 end
 
 -- The groups in order: the first healthy answer wins, otherwise the last
 -- group's result stands.
 local function test_model(ctx, model)
-  local status, message, sample = "unknown", "no usable Claude credential", nil
+  local status, message, sample, usage = "unknown", "no usable Claude credential", nil, nil
   for _, group in ipairs(groups(ctx, model.name)) do
     if #group.credentials > 0 then
       if group.name == "subscription" then
-        status, message, sample = bridge.test_model(ctx, model, group.credentials)
+        status, message, sample, usage = bridge.test_model(ctx, model, group.credentials)
       else
-        status, message, sample = api_test_model(ctx, model, group.credentials)
+        status, message, sample, usage = api_test_model(ctx, model, group.credentials)
       end
       if status == "healthy" then
-        return status, message, sample
+        return status, message, sample, usage
       end
     end
   end
-  return status, message, sample
+  return status, message, sample, usage
 end
 
 -- ---------------------------------------------------------------------------

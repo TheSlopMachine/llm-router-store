@@ -613,7 +613,12 @@ local function test_model(ctx, model)
     return "unknown", failure.message
   end
   local message = ((body.choices or {})[1] or {}).message or {}
-  return "healthy", nil, (message.content or ""):sub(1, 60)
+  local raw_usage = type(body.usage) == "table" and body.usage or nil
+  local usage = raw_usage and {
+    input_tokens = tonumber(raw_usage.prompt_tokens) or 0,
+    output_tokens = tonumber(raw_usage.completion_tokens) or 0,
+  } or nil
+  return "healthy", nil, (message.content or ""):sub(1, 60), usage
 end
 
 -- ---------------------------------------------------------------------------

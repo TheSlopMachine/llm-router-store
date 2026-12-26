@@ -104,8 +104,14 @@ local function test_model(ctx, model)
     if failure.status == 400 then return "unhealthy", failure.message end
     return "unknown", failure.message
   end
-  local choice = response:json().choices[1]
-  return "healthy", nil, choice and choice.message and choice.message.content or ""
+  local body = response:json()
+  local choice = body.choices and body.choices[1]
+  local raw_usage = type(body.usage) == "table" and body.usage or nil
+  local usage = raw_usage and {
+    input_tokens = tonumber(raw_usage.prompt_tokens) or 0,
+    output_tokens = tonumber(raw_usage.completion_tokens) or 0,
+  } or nil
+  return "healthy", nil, choice and choice.message and choice.message.content or "", usage
 end
 
 plugin.provider("mock-openai-server", {

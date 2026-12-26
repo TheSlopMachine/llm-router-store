@@ -23,19 +23,32 @@ plugin.locales {
     ["openrouter.subtitle"] = "Get your API key from the OpenRouter keys page.",
     ["openrouter.open_keys"] = "Open OpenRouter Keys",
     ["openrouter.api_key"] = "API key",
-    ["openrouter.meter.balance"] = "Credit left",
+    ["openrouter.meter.balance"] = "Key credit limit",
     ["openrouter.meter.free_requests"] = "Free model requests per day",
+    ["openrouter.status.free_tier"] = "Free tier",
   },
   ru = {
     ["openrouter.subtitle"] = "Получите API-ключ на странице ключей OpenRouter.",
     ["openrouter.open_keys"] = "Открыть ключи OpenRouter",
     ["openrouter.api_key"] = "API-ключ",
-    ["openrouter.meter.balance"] = "Остаток кредита",
+    ["openrouter.meter.balance"] = "Лимит кредита ключа",
     ["openrouter.meter.free_requests"] = "Запросы к бесплатным моделям за день",
+    ["openrouter.status.free_tier"] = "Бесплатный тариф",
   },
 }
 
 local BASE_URL = "https://openrouter.ai/api/v1"
+
+-- Paid and free models draw from separate meters so an empty credit balance
+-- leaves free models usable and a spent free quota leaves paid models usable.
+local PAID_GROUP = "paid"
+local FREE_GROUP = "free"
+
+-- Accounts with under $10 in lifetime credit purchases get 50 free requests/day.
+local FREE_TIER_DAILY_LIMIT = 50
+
+-- A cooldown and a retry hint last at most 90 days.
+local MAX_WAIT = 90 * 86400
 
 -- The error object of a body, with OpenRouter's metadata.
 local function envelope_of(response)
@@ -58,16 +71,45 @@ local function wrapped(response, try, default)
   return default(response, try)
 end
 
--- Models named ":free" share one daily request limit per account.
-local FREE_GROUP = "free"
-
--- A cooldown and a retry hint last at most 90 days.
-local MAX_WAIT = 90 * 86400
-
 local function seconds_until(iso)
   -- time.parse raises on bad input, so only RFC 3339 instants reach it.
   if type(iso) ~= "string" or not iso:match("^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d") then return nil end
   return math.min(MAX_WAIT, math.max(60, math.ceil(time.parse(iso) - time.now())))
+end
+
+local function next_utc_reset(period)
+  local now = time.now()
+  if period == "daily" then
+    return math.floor(now / 86400) * 86400 + 86400
+  end
+  if period == "weekly" then
+    -- 1970-01-01 was Thursday (3 days after Monday).
+    local day = math.floor(now / 86400)
+    local days_since_monday = (day + 3) % 7
+    return (day - days_since_monday + 7) * 86400
+  end
+  if period == "monthly" then
+    local year = tonumber(time.format(now, "2006"))
+    local month = tonumber(time.format(now, "01"))
+    if month == 12 then year, month = year + 1, 1 else month = month + 1 end
+    return time.parse(string.format("%04d-%02d-01T00:00:00Z", year, month))
+  end
+  return nil
+end
+
+local function rate_limit_headers(envelope)
+  local headers = metadata_of(envelope).headers
+  return type(headers) == "table" and headers or {}
+end
+
+local function wait_from_429(response, headers)
+  local retry = tonumber(response:header("retry-after"))
+  if retry and retry > 0 then return retry end
+  local reset_ms = tonumber(headers["X-RateLimit-Reset"])
+  if reset_ms then
+    return math.min(MAX_WAIT, math.max(1, math.ceil(reset_ms / 1000 - time.now())))
+  end
+  return 60
 end
 
 local POLICY = attempt.policy {
@@ -82,7 +124,11 @@ local POLICY = attempt.policy {
     if message:find("can only afford", 1, true) then
       return try:next_credential { reason = "request too large for the credit", error = errors.payment(message) }
     end
-    try:observe("balance", { remaining = 0 })
+    try:observe("balance", { exhausted = true, group = PAID_GROUP })
+    -- A negative balance blocks free models too until the account is topped up.
+    if string.lower(message):find("negative", 1, true) then
+      return try:cool(nil, { scope = "credential", reason = "negative balance", error = errors.payment(message) })
+    end
     return try:next_credential { reason = "credits exhausted", error = errors.payment(message) }
   end,
   [403] = function(response, try)
@@ -97,21 +143,34 @@ local POLICY = attempt.policy {
     return try:fail(errors.permission(envelope.message or "OpenRouter forbade the request"))
   end,
   [429] = function(response, try)
-    local wait = tonumber(response:header("retry-after")) or 60
-    local envelope = envelope_of(response)
-    if tostring(envelope.message):find("free-models-per-day", 1, true) then
-      -- The headers of the limit come in the body. The reset is in milliseconds.
-      local headers = metadata_of(envelope).headers
-      headers = type(headers) == "table" and headers or {}
-      local reset = tonumber(headers["X-RateLimit-Reset"])
-      try:observe("free_requests", {
-        exhausted = true, limit = tonumber(headers["X-RateLimit-Limit"]), remaining = tonumber(headers["X-RateLimit-Remaining"]),
-        resets_at = reset and reset / 1000 or nil, group = FREE_GROUP,
+    return wrapped(response, try, function()
+      local envelope = envelope_of(response)
+      local message = tostring(envelope.message or "")
+      local headers = rate_limit_headers(envelope)
+      local wait = wait_from_429(response, headers)
+      if message:find("free-models-per-day", 1, true) or message:find("limit_rpd", 1, true) then
+        local reset_ms = tonumber(headers["X-RateLimit-Reset"])
+        try:observe("free_requests", {
+          exhausted = true,
+          limit = tonumber(headers["X-RateLimit-Limit"]),
+          remaining = tonumber(headers["X-RateLimit-Remaining"]),
+          resets_at = reset_ms and reset_ms / 1000 or next_utc_reset("daily"),
+          group = FREE_GROUP,
+        })
+        return try:next_credential { reason = "daily free requests spent", error = errors.quota(message, { retry_after = wait }) }
+      end
+      if message:find("free-models-per-min", 1, true) or message:find("limit_rpm", 1, true) then
+        return try:cool(wait, {
+          group = FREE_GROUP,
+          reason = "free models rate limited",
+          error = errors.rate_limit(message, { retry_after = wait }),
+        })
+      end
+      return try:cool(wait, {
+        reason = "rate limited",
+        error = errors.rate_limit(envelope.message or "OpenRouter rate limited", { retry_after = wait }),
       })
-      -- The meter keeps free models off the key. Paid models still work.
-      return try:next_credential({ reason = "daily free requests spent", error = errors.quota(envelope.message, { retry_after = wait }) })
-    end
-    return try:cool(wait, { reason = "rate limited", error = errors.rate_limit(envelope.message or "OpenRouter rate limited", { retry_after = wait }) })
+    end)
   end,
   ["5xx"] = function(response, try)
     return wrapped(response, try, function() return try:upstream_fault(errors.from_response(response)) end)
@@ -133,7 +192,18 @@ local FAMILIES = {
   ["/api/v1/videos"] = "videos",
 }
 
-local function list_models(ctx)
+local function is_free_model(card)
+  if card.name == "openrouter/free" or card.name:sub(-5) == ":free" then return true end
+  if type(card.pricing) == "table"
+      and card.pricing.input == 0
+      and card.pricing.output == 0
+      and (card.pricing.request or 0) == 0 then
+    return true
+  end
+  return false
+end
+
+local function fetch_models(ctx)
   local response = ctx.http:get(BASE_URL .. "/models", { timeout = "60s" })
   if not response.ok then error(errors.from_response(response)) end
   local body = response:json()
@@ -154,7 +224,7 @@ local function list_models(ctx)
       end
       card.serves = serves
     end
-    if card.name:sub(-5) == ":free" then card.meter_group = FREE_GROUP end
+    card.meter_group = is_free_model(card) and FREE_GROUP or PAID_GROUP
     local reasoning = type(entry.reasoning) == "table" and entry.reasoning or nil
     if reasoning and type(reasoning.supported_efforts) == "table" and #reasoning.supported_efforts > 0 then
       card.reasoning = {
@@ -169,26 +239,83 @@ local function list_models(ctx)
   return served
 end
 
--- The balance of a key: GET /key reports its limit and what is left.
-local function observe_balance(ctx, credential)
+-- Inspects a key through GET /key and syncs its tier, status and meters.
+local function inspect_key(ctx, credential)
   local response = errors.try(function()
     return ctx.http:get(BASE_URL .. "/key", { bearer = credential.data.api_key, timeout = "15s" })
   end)
-  if response == nil or not response.ok then return response end
-  local data = response:json().data or {}
-  if tonumber(data.limit_remaining) then
-    credential:observe("balance", { remaining = data.limit_remaining, limit = tonumber(data.limit) })
+  if response == nil or not response.ok then return response, nil end
+  local body = errors.try(function() return response:json() end)
+  local data = type(body) == "table" and type(body.data) == "table" and body.data or {}
+
+  local daily = type(data.free_model_daily_requests) == "table" and data.free_model_daily_requests or nil
+  if daily and (tonumber(daily.limit) or tonumber(daily.remaining) or tonumber(daily.used)) then
+    credential:observe("free_requests", {
+      limit = tonumber(daily.limit),
+      used = tonumber(daily.used),
+      remaining = tonumber(daily.remaining),
+      resets_at = next_utc_reset("daily"),
+    })
+  elseif data.is_free_tier == true then
+    credential:observe("free_requests", {
+      limit = FREE_TIER_DAILY_LIMIT,
+      resets_at = next_utc_reset("daily"),
+    })
   end
-  return response
+
+  if data.is_free_tier == true then
+    credential:billing("free")
+    credential:status { text = t"openrouter.status.free_tier", tint = "info" }
+    credential:observe("balance", nil)
+  else
+    credential:billing("prepaid")
+    credential:status(nil)
+    if tonumber(data.limit_remaining) then
+      credential:observe("balance", {
+        remaining = tonumber(data.limit_remaining),
+        limit = tonumber(data.limit),
+        resets_at = next_utc_reset(data.limit_reset),
+      })
+    else
+      credential:observe("balance", nil)
+    end
+  end
+
+  return response, data
+end
+
+local function list_models(ctx, credential)
+  local cards = ctx.cache:remember("models", "5m", function() return fetch_models(ctx) end)
+  if credential == nil then return cards end
+  local _, info = inspect_key(ctx, credential)
+  if type(info) == "table" and info.is_free_tier == true then
+    local free_only = {}
+    for _, card in ipairs(cards) do
+      if card.meter_group == FREE_GROUP then free_only[#free_only + 1] = card end
+    end
+    return free_only
+  end
+  return cards
 end
 
 local function test_credential(ctx, credential)
-  local response = observe_balance(ctx, credential)
+  local response = inspect_key(ctx, credential)
   if response == nil then return "unknown", "request failed" end
   if response.ok then return "healthy" end
   if response.status == 401 then return "unhealthy", errors.from_response(response).message end
   if response.status == 402 or response.status == 429 then return "limited", errors.from_response(response).message end
   return "unknown", "status " .. tostring(response.status)
+end
+
+local function on_create(ctx, credential)
+  local response = inspect_key(ctx, credential)
+  if response ~= nil and response.status == 401 then
+    error(errors.from_response(response))
+  end
+end
+
+local function on_update(ctx, credential)
+  inspect_key(ctx, credential)
 end
 
 local function job_id_of(value)
@@ -234,7 +361,9 @@ local videos = {
     local body = job_get(ctx, "/videos/" .. job_id_of(request.job_id)):json()
     return {
       id = body.id or request.job_id, status = body.status or "pending", generation_id = body.generation_id,
-      urls = body.unsigned_urls or body.urls, error = body.error,
+      urls = body.unsigned_urls or body.urls,
+      usage = tonumber(body.cost) and { cost = tonumber(body.cost) } or nil,
+      error = body.error,
     }
   end,
   content = function(ctx, request)
@@ -250,6 +379,7 @@ local openrouter = openai.provider {
   policy = POLICY,
   reported_cost = true,
   models = false,
+  models_per_credential = true,
   test_credential = test_credential,
   videos = videos,
 
@@ -265,13 +395,16 @@ local openrouter = openai.provider {
       end
       return { api_key = key }
     end,
-    -- OpenRouter keys pay from a prepaid credit balance.
+    on_create = on_create,
+    on_update = on_update,
+    -- Paid OpenRouter keys draw from a prepaid credit balance; free-tier keys
+    -- switch to "free" once inspected via GET /key.
     billing = "prepaid",
   },
 
   meters = {
-    balance = { title = t"openrouter.meter.balance", unit = "USD", scope = "credential", window = "none" },
-    free_requests = { title = t"openrouter.meter.free_requests", unit = "requests", scope = "group", window = "day" },
+    balance = { title = t"openrouter.meter.balance", unit = "USD", scope = "group", groups = { PAID_GROUP }, window = "none" },
+    free_requests = { title = t"openrouter.meter.free_requests", unit = "requests", scope = "group", groups = { FREE_GROUP }, window = "day" },
   },
 }
 -- The public listing carries endpoints and reasoning fields beyond the

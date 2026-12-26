@@ -2038,18 +2038,29 @@ local function test_model(ctx, model)
   end
   local url, payload = probe_request(model.family, name)
   local seen = {}
-  local sample, failure = errors.try(call, ctx, url, payload, {
+  local probe_result, failure = errors.try(call, ctx, url, payload, {
     timeout = "45s",
     policy = policy_of(function(kind)
       seen[kind] = true
     end),
     read = function(response)
       local body = response:json()
-      return candidate_text(body)
+      local meta = type(body) == "table" and type(body.usageMetadata) == "table" and body.usageMetadata or nil
+      local usage = nil
+      if meta then
+        usage = {
+          input_tokens = tonumber(meta.promptTokenCount) or 0,
+          output_tokens = tonumber(meta.candidatesTokenCount) or 0,
+          cached_tokens = tonumber(meta.cachedContentTokenCount),
+          reasoning_tokens = tonumber(meta.thoughtsTokenCount),
+        }
+      end
+      return { sample = candidate_text(body), usage = usage }
     end,
   })
   if failure == nil then
-    return "healthy", nil, (sample ~= "" and sample:sub(1, 80) or "ok")
+    local sample = probe_result and probe_result.sample or ""
+    return "healthy", nil, (sample ~= "" and sample:sub(1, 80) or "ok"), probe_result and probe_result.usage or nil
   end
   if seen.rate then
     return "limited", "quota exhausted"
