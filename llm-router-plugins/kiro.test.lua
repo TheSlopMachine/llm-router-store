@@ -148,6 +148,7 @@ test.case("the credential test reads the credits and the plan", function(t)
   t:equal(credits.limit, 550)
   t:equal(credits.exhausted, false)
   t:equal(t:credential("a").billing, "subscription")
+  t:equal(t:credential("a").status.text.plain, "Free")
 end)
 
 test.case("an expired trial adds no credits", function(t)

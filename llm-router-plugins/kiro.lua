@@ -281,6 +281,24 @@ local function usage_get(http, credential)
   })
 end
 
+-- API titles arrive as uppercase with a redundant provider prefix ("KIRO FREE", "KIRO PRO+").
+local function format_plan_title(title)
+  if type(title) ~= "string" then
+    return nil
+  end
+  local trimmed = title:match("^%s*(.-)%s*$")
+  if trimmed == "" then
+    return nil
+  end
+  local stripped = trimmed:gsub("^[Kk][Ii][Rr][Oo]%s+", "")
+  if stripped == stripped:upper() then
+    stripped = stripped:lower():gsub("(%a)([%w]*)", function(first, rest)
+      return first:upper() .. rest
+    end)
+  end
+  return stripped
+end
+
 -- Records the credits of the plan (checked live 2026-12-22) and shows the
 -- plan name. Active trials and bonuses add to the allowance. `refused` is
 -- true when Kiro just turned a request down for its credits. Returns whether
@@ -293,8 +311,8 @@ local function observe_usage(http, credential, refused)
   if type(body) ~= "table" then
     return false
   end
-  local plan = type(body.subscriptionInfo) == "table" and body.subscriptionInfo.subscriptionTitle or nil
-  if type(plan) == "string" and plan ~= "" then
+  local plan = format_plan_title(type(body.subscriptionInfo) == "table" and body.subscriptionInfo.subscriptionTitle or nil)
+  if plan ~= nil then
     credential:status { text = plan, tint = "neutral" }
   end
   for _, entry in ipairs(type(body.usageBreakdownList) == "table" and body.usageBreakdownList or {}) do
