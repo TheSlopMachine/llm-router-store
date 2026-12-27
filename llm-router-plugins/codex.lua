@@ -16,7 +16,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/codex",
   name = "Codex",
-  version = "2.0.0",
+  version = "2.0.1",
   api = "3.0",
   description = "OpenAI models with your own ChatGPT plan. The official Codex runs in a container.",
   license = "MIT",
@@ -25,7 +25,7 @@ plugin.manifest {
   icon = "https://openai.com/favicon.ico",
   docker = {
     images = {
-      bridge = "ghcr.io/theslopmachine/asterisk-codex:v0.4.0@sha256:45278e43106aface268333137537c3c2d742481cc976cbdc5dafd0a70b529e81",
+      bridge = "ghcr.io/theslopmachine/asterisk-codex:v0.4.1@sha256:974bf85f6d17625587722380ee6139e275cab6305efa05eef0663a89c57f4344",
     },
     limits = { memory = "3GiB", cpu = 2, pids = 1024, containers = 1 },
   },
