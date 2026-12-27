@@ -15,7 +15,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/google-ai-studio",
   name = "Google AI Studio",
-  version = "8.0.0",
+  version = "8.0.1",
   api = "3.0",
   description = "Google Gemini models via the AI Studio API: chat, streaming, tools, embeddings, speech, transcription and image generation",
   hosts = { "generativelanguage.googleapis.com" },
@@ -1856,7 +1856,8 @@ local function reasoning_of(name)
   if mode == "level" then
     return { efforts = effort_list(name), enabled_by_default = true }
   elseif mode == "budget" then
-    return { enabled_by_default = true, budget_tokens = true }
+    local max_budget = name:lower():find("pro", 1, true) and 32768 or 24576
+    return { enabled_by_default = true, budget_tokens = true, max_budget_tokens = max_budget }
   end
   return nil
 end
