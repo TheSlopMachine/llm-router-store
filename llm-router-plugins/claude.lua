@@ -23,7 +23,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/claude",
   name = "Claude",
-  version = "2.0.1",
+  version = "2.0.2",
   api = "3.0",
   description = "Claude models with an Anthropic API key or with your own Claude subscription. The subscription runs the official Claude Code in a container.",
   license = "MIT",
@@ -35,7 +35,7 @@ plugin.manifest {
   icon = "https://claude.ai/favicon.ico",
   docker = {
     images = {
-      bridge = "ghcr.io/theslopmachine/asterisk-claude:v0.4.4@sha256:a03d2fbdfa34ecec376ce2c66c700a1c92b9c5def65a261ec2efc9a77e74bb29",
+      bridge = "ghcr.io/theslopmachine/asterisk-claude:v0.5.0@sha256:111b42c8eaac628d141e2274ad23aefdf1b994d716433a18e943160bf8107efc",
     },
     limits = { memory = "3GiB", cpu = 2, pids = 1024, containers = 1 },
   },

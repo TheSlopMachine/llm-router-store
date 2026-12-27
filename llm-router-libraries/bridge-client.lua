@@ -18,7 +18,7 @@ local t = ui.t
 
 library.manifest {
   id = "theslopmachine/bridge-client",
-  version = "1.0.0",
+  version = "1.1.0",
   api = "3.0",
   description = "Client for asterisk-bridge containers: container, chat, models, limits and sign-in.",
   license = "MIT",

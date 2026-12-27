@@ -15,7 +15,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/opencode",
   name = "OpenCode",
-  version = "2.0.1",
+  version = "2.1.0",
   api = "3.0",
   description = "The free OpenCode models through the official OpenCode in a container. No key required.",
   license = "MIT",
@@ -24,7 +24,7 @@ plugin.manifest {
   icon = "https://opencode.ai/favicon.ico",
   docker = {
     images = {
-      bridge = "ghcr.io/theslopmachine/asterisk-opencode:v0.4.4@sha256:06acf6850f536a086f38d90f01f7510bda57f256fa565d7fa255f4caa3e22310",
+      bridge = "ghcr.io/theslopmachine/asterisk-opencode:v0.5.0@sha256:86c90e7e00c92083ef6497c9bd2481ed1d14377dd23d12b99738d20819581ac9",
     },
     limits = { memory = "3GiB", cpu = 2, pids = 1024, containers = 1 },
   },
