@@ -8,7 +8,9 @@
 -- usage limit counts for every model of one exit at once: when it hits, the
 -- container moves to another exit and the request runs once more.
 local plugin = require("plugin")
+local ui = require("ui")
 local bridge_client = require("theslopmachine/bridge-client")
+local t = ui.t
 
 plugin.manifest {
   id = "theslopmachine/opencode",
@@ -29,11 +31,25 @@ plugin.manifest {
   libraries = { ["theslopmachine/bridge-client"] = "^1.0" },
 }
 
+plugin.locales {
+  en = {
+    ["opencode.settings.anonymize_tools"] = "Anonymize tool names",
+    ["opencode.settings.anonymize_tools_hint"] = "Replace tool names sent to OpenCode with neutral aliases (tool_01, tool_02, ...).",
+  },
+  ru = {
+    ["opencode.settings.anonymize_tools"] = "Анонимизировать имена инструментов",
+    ["opencode.settings.anonymize_tools_hint"] = "Заменять имена инструментов, отправляемых в OpenCode, на нейтральные псевдонимы (tool_01, tool_02, ...).",
+  },
+}
+
 local bridge = bridge_client.new {
   label = "opencode",
   image = "bridge",
   -- The bridge account of the free models.
   account = "free",
+  anonymize_tools = function(ctx)
+    return ctx.provider.settings.anonymize_tools == true
+  end,
   -- The free limit binds to the exit. OpenCode also answers a client it
   -- rejects, such as an outdated one, with the same error, so the plugin
   -- keeps no limit of its own: it moves the container to another exit and
@@ -52,6 +68,20 @@ local bridge = bridge_client.new {
 plugin.provider("opencode", {
   billing = "free",
   proxy = { auto_pool = false },
+
+  settings = {
+    view = ui.settings_form {
+      ui.switch {
+        bind = "anonymize_tools",
+        label = t"opencode.settings.anonymize_tools",
+        hint = t"opencode.settings.anonymize_tools_hint",
+      },
+    },
+    defaults = { anonymize_tools = false },
+    validate = function(_, values)
+      return { anonymize_tools = values.anonymize_tools == true }
+    end,
+  },
 
   models = function(ctx)
     return bridge.models(ctx)

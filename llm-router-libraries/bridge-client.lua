@@ -115,7 +115,7 @@ local function object_schema(parameters)
 end
 
 -- The bridge chat body: OpenAI chat plus the allowed accounts.
-function client.body(request, slots)
+function client.body(request, slots, body_options)
   local messages = {}
   for _, message in ipairs(request.messages or {}) do
     local copy = {}
@@ -150,6 +150,7 @@ function client.body(request, slots)
     reasoning_effort = request.reasoning_effort,
     stream = request.stream == true or nil,
     accounts = json.array(slots),
+    anonymize_tools = body_options and body_options.anonymize_tools == true or nil,
   }
 end
 
@@ -228,6 +229,8 @@ end
 --   account       The one bridge account of a keyless provider.
 --   on_rate_limit function(ctx, try, error, wait_seconds) returning a
 --                 verdict, for keyless bridges that move their exit instead.
+--   anonymize_tools Optional boolean or function(ctx) returning whether to
+--                 anonymize client tool names in bridge chat requests.
 function client.new(options)
   local bridge = {}
   local label = options.label
@@ -468,10 +471,18 @@ function client.new(options)
     end
   end
 
+  local function anonymize_tools(ctx)
+    if type(options.anonymize_tools) == "function" then
+      return options.anonymize_tools(ctx) == true
+    end
+    return options.anonymize_tools == true
+  end
+
   -- The chat handler. A keyless bridge (options.account) sends its one
   -- account and rotates nothing; otherwise each credential is one account.
   -- credentials limits the attempt to these credentials.
   function bridge.chat(ctx, request, reply, credentials)
+    local body_options = { anonymize_tools = anonymize_tools(ctx) }
     ctx:attempt {
       credentials = attempt_credentials(credentials),
       cooldown = "model",
@@ -479,7 +490,7 @@ function client.new(options)
       policy = policy_of(ctx),
       send = function(try)
         return bridge.request(ctx, "POST", "/v1/chat/completions", {
-          json = client.body(request, { slot_of(try) }),
+          json = client.body(request, { slot_of(try) }, body_options),
           stream = request.stream == true,
           timeout = CHAT_TIMEOUT,
         })

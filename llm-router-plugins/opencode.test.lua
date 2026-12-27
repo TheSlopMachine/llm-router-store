@@ -15,6 +15,20 @@ test.case("keyless chat uses the free account slot", function(t)
 
   t:equal(response.choices[1].message.content, "free reply")
   t:equal(t.http.calls[1].json.accounts, { "free" })
+  t:equal(t.http.calls[1].json.anonymize_tools, nil)
+  t.http:expect_done()
+end)
+
+test.case("chat forwards anonymize_tools when enabled in provider settings", function(t)
+  t:settings { anonymize_tools = true }
+  t.http:on("POST", BRIDGE .. "/v1/chat/completions"):reply(200, { json = {
+    choices = { { message = { role = "assistant", content = "anon reply" }, finish_reason = "stop" } },
+  } })
+
+  local response = t:chat("opencode", hello())
+
+  t:equal(response.choices[1].message.content, "anon reply")
+  t:equal(t.http.calls[1].json.anonymize_tools, true)
   t.http:expect_done()
 end)
 
