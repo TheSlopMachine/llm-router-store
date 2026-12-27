@@ -13,7 +13,7 @@ local bridge_client = require("theslopmachine/bridge-client")
 plugin.manifest {
   id = "theslopmachine/opencode",
   name = "OpenCode",
-  version = "2.0.0",
+  version = "2.0.1",
   api = "3.0",
   description = "The free OpenCode models through the official OpenCode in a container. No key required.",
   license = "MIT",
@@ -22,7 +22,7 @@ plugin.manifest {
   icon = "https://opencode.ai/favicon.ico",
   docker = {
     images = {
-      bridge = "ghcr.io/theslopmachine/asterisk-opencode:v0.4.0@sha256:62d4201e0783c2c82e04dd30f8dd25bd492d8d208719bb8040a6576b88143743",
+      bridge = "ghcr.io/theslopmachine/asterisk-opencode:v0.4.4@sha256:06acf6850f536a086f38d90f01f7510bda57f256fa565d7fa255f4caa3e22310",
     },
     limits = { memory = "3GiB", cpu = 2, pids = 1024, containers = 1 },
   },
