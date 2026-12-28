@@ -814,6 +814,7 @@ function prompt_tools.run_chat(ctx, request, reply, options)
   local total_usage = nil
   local content_streamed = false
   local last_reason = "response is not valid tool-call JSON"
+  local last_raw = nil
   for attempt_number = 0, max_steering_retries do
     -- Plain prose streams as it arrives on the first round under auto;
     -- every other round buffers until the tool calls parse.
@@ -866,12 +867,19 @@ function prompt_tools.run_chat(ctx, request, reply, options)
     end
 
     last_reason = parse_error
+    last_raw = raw_answer
     if attempt_number < max_steering_retries then
       ctx.log:info("steering malformed tool response", { attempt = attempt_number + 1, reason = parse_error })
       current_request = prompt_tools.build_steering_request(request, raw_answer, parse_error, tool_context, content_streamed, reply.started)
     end
   end
-  ctx.log:warn("tool call parsing fails", { reason = last_reason })
+  local raw_text = last_raw or ""
+  ctx.log:warn("tool call parsing fails", {
+    reason = last_reason,
+    raw_length = #raw_text,
+    raw_head = string.sub(raw_text, 1, 400),
+    raw_tail = #raw_text > 400 and string.sub(raw_text, -300) or "",
+  })
   error(errors.upstream(provider_name .. " did not return valid tool calls: " .. last_reason))
 end
 

@@ -23,7 +23,7 @@ plugin.manifest {
   api = "3.0",
   description = "Gemini web chat (gemini.google.com) with your account through a headless browser in Docker: streaming, thinking, tools, images and files",
   license = "MIT",
-  icon = "https://www.gstatic.com/lamda/images/favicon_v1_150160cddff7f294ce30.svg",
+  icon = "https://www.gstatic.com/lamda/images/gemini_sparkle_4g_512_lt_f94943af3be039176192d.png",
   hosts = {
     "gemini.google.com",
     "geminiweb-pa.clients6.google.com",
@@ -47,7 +47,7 @@ plugin.manifest {
   },
   docker = {
     images = {
-      egress = "ghcr.io/theslopmachine/gemini-web-egress:v1.0.0@sha256:6e7e9127def91485bc46a7d2e36e12a1f7c0ae393a74f207838d86db93b9f101",
+      egress = "ghcr.io/theslopmachine/gemini-web-egress:v1.0.1@sha256:be26fb388be00916502f7145e8ab2b76bad8da287a484b37d1677f858f383e70",
     },
     limits = { memory = "1536MiB", cpu = 1, pids = 2048, containers = 1 },
   },
