@@ -19,9 +19,11 @@
     "codex.lua",
     "deepseek-web.lua",
     "qwen-web.lua",
-    "mock-openai-server.lua"
+    "mock-openai-server.lua",
+    "gemini-web.lua"
   ],
   "libraries": [
-    "bridge-client.lua"
+    "bridge-client.lua",
+    "prompt-tools.lua"
   ]
 }

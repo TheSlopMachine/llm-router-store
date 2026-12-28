@@ -76,3 +76,116 @@ test.case("test_credential succeeds after sign-in", function(t)
   t:equal(t:test_credential("a").status, "healthy")
   t.http:expect_done()
 end)
+
+local TOOLS = {
+  {
+    type = "function",
+    ["function"] = {
+      name = "lookup_weather",
+      description = "Gets weather",
+      parameters = {
+        type = "object",
+        properties = { city = { type = "string" } },
+        required = { "city" },
+      },
+    },
+  },
+}
+
+local function qwen_stream_events(chunks)
+  local events = {}
+  for index, chunk in ipairs(chunks) do
+    local delta = { phase = "answer", content = chunk }
+    if index == #chunks then delta.status = "finished" end
+    events[#events + 1] = { data = { response_id = "r1", choices = { { delta = delta } } } }
+  end
+  return events
+end
+
+test.case("streaming tool_choice=auto extracts content and tool_calls from split JSON", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("POST", AUTH):reply(200, { json = {
+    data = { access_token = TOKEN, refresh_token = "refresh-000000000000" },
+  } })
+  t.http:on("POST", EGRESS)
+    :reply(200, { json = { data = { memory = { enable_memory = false, enable_history_memory = false } } } })
+    :reply(200, { json = { success = true, data = { id = "chat-1" } } })
+    :reply(200, { events = qwen_stream_events({
+      '{"content":"Checking ',
+      '\\u0050aris\\n',
+      'now","tool_calls":[{"name":"lookup_weather","arguments":{"city":"Paris"}}]}',
+    }) })
+    :reply(202, { json = {} })
+
+  local result = t:chat("qwen-web", {
+    model = "qwen3-max",
+    stream = true,
+    tools = TOOLS,
+    tool_choice = "auto",
+    messages = { { role = "user", content = "Weather in Paris?" } },
+  })
+
+  local choice = result.choices[1]
+  t:equal(choice.finish_reason, "tool_calls")
+  t:equal(choice.message.content, "Checking Paris\nnow")
+  t:equal(#choice.message.tool_calls, 1)
+  t:equal(choice.message.tool_calls[1]["function"].name, "lookup_weather")
+  t:equal(choice.message.tool_calls[1]["function"].arguments, '{"city":"Paris"}')
+  t.http:expect_done()
+end)
+
+test.case("streaming tool_choice=auto passes plain prose through", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("POST", AUTH):reply(200, { json = {
+    data = { access_token = TOKEN, refresh_token = "refresh-000000000000" },
+  } })
+  t.http:on("POST", EGRESS)
+    :reply(200, { json = { data = { memory = { enable_memory = false, enable_history_memory = false } } } })
+    :reply(200, { json = { success = true, data = { id = "chat-1" } } })
+    :reply(200, { events = qwen_stream_events({ "Hello ", "world" }) })
+    :reply(202, { json = {} })
+
+  local result = t:chat("qwen-web", {
+    model = "qwen3-max",
+    stream = true,
+    tools = TOOLS,
+    tool_choice = "auto",
+    messages = { { role = "user", content = "Say hi" } },
+  })
+
+  local choice = result.choices[1]
+  t:equal(choice.finish_reason, "stop")
+  t:equal(choice.message.content, "Hello world")
+  t:equal(choice.message.tool_calls, nil)
+  t.http:expect_done()
+end)
+
+test.case("tool_choice=required retries once when first response is malformed", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("POST", AUTH):reply(200, { json = {
+    data = { access_token = TOKEN, refresh_token = "refresh-000000000000" },
+  } })
+  t.http:on("POST", EGRESS)
+    :reply(200, { json = { data = { memory = { enable_memory = false, enable_history_memory = false } } } })
+    :reply(200, { json = { success = true, data = { id = "chat-1" } } })
+    :reply(200, { events = qwen_stream_events({ "not json at all" }) })
+    :reply(202, { json = {} })
+    :reply(200, { json = { success = true, data = { id = "chat-2" } } })
+    :reply(200, { events = qwen_stream_events({ '```tools\n{"tool_calls":[{"name":"lookup_weather","arguments":{"city":"Berlin"}}]}\n```' }) })
+    :reply(202, { json = {} })
+
+  local result = t:chat("qwen-web", {
+    model = "qwen3-max",
+    tools = TOOLS,
+    tool_choice = "required",
+    parallel_tool_calls = false,
+    messages = { { role = "user", content = "Weather in Berlin?" } },
+  })
+
+  local choice = result.choices[1]
+  t:equal(choice.finish_reason, "tool_calls")
+  t:equal(#choice.message.tool_calls, 1)
+  t:equal(choice.message.tool_calls[1]["function"].name, "lookup_weather")
+  t:equal(choice.message.tool_calls[1]["function"].arguments, '{"city":"Berlin"}')
+  t.http:expect_done()
+end)
