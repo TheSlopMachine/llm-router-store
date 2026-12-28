@@ -47,7 +47,7 @@ plugin.manifest {
   },
   docker = {
     images = {
-      egress = "ghcr.io/theslopmachine/gemini-web-egress:v1.0.1@sha256:be26fb388be00916502f7145e8ab2b76bad8da287a484b37d1677f858f383e70",
+      egress = "ghcr.io/theslopmachine/gemini-web-egress:v1.0.3@sha256:1cc19412cfeceebe9db899f37e3277a904e777a8405ad1b3b788b400713b4ed9",
     },
     limits = { memory = "1536MiB", cpu = 1, pids = 2048, containers = 1 },
   },
