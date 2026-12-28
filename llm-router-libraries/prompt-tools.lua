@@ -154,14 +154,17 @@ local function text_of(content)
   return table.concat(pieces, "\n")
 end
 
-local function tool_instructions_block(tool_context)
+local function tool_instructions_block(tool_context, options)
+  local prefer_fenced = type(options) == "table" and options.prefer_fenced_json == true
   local lines = {
     "Tool Calling Instructions:",
     "You have access to the following tools (JSON Schema definitions):",
     json.encode(json.array(tool_context.tools)),
     "",
     "Structured Output Contract:",
-    "Respond ONLY with a single valid JSON object (no markdown fences, no commentary outside the JSON object) matching one of these forms:",
+    prefer_fenced
+      and "Respond ONLY with a single valid JSON object inside a ```json fenced code block (no commentary outside the fence) matching one of these forms:"
+      or "Respond ONLY with a single valid JSON object (no markdown fences, no commentary outside the JSON object) matching one of these forms:",
     '- To call one or more tools: {"tool_calls":[{"name":"<tool_name>","arguments":{<JSON object matching parameters>}}]}',
     '  (Include "content":"<brief message>" before "tool_calls" only when user-facing text accompanies the call; otherwise omit "content" or set it to null.)',
   }
@@ -170,7 +173,9 @@ local function tool_instructions_block(tool_context)
   end
   lines[#lines + 1] = ""
   lines[#lines + 1] = "Rules:"
-  lines[#lines + 1] = "1. Output raw valid JSON only. Escape all newlines, quotes, and backslashes inside strings."
+  lines[#lines + 1] = prefer_fenced
+    and "1. Output a single ```json fenced block containing valid JSON only. Escape all newlines, quotes, and backslashes inside strings."
+    or "1. Output raw valid JSON only. Escape all newlines, quotes, and backslashes inside strings."
   lines[#lines + 1] = '2. Each "name" must match a declared tool name exactly.'
   lines[#lines + 1] = '3. Each "arguments" value must be a JSON object satisfying the tool parameters schema (use {} if none).'
   if tool_context.mode == "function" then
@@ -223,14 +228,14 @@ end
 
 -- Formats a conversation as one user prompt. A single user message passes
 -- through unchanged unless tools are attached.
-function prompt_tools.format_messages(messages, tool_context)
+function prompt_tools.format_messages(messages, tool_context, options)
   if tool_context == nil and #messages == 1 and messages[1].role == "user" then
     return text_of(messages[1].content)
   end
   local structured_tools = tool_context ~= nil and tool_context.mode ~= "none"
   local blocks = {}
   if structured_tools then
-    blocks[#blocks + 1] = tool_instructions_block(tool_context)
+    blocks[#blocks + 1] = tool_instructions_block(tool_context, options)
   end
   for _, message in ipairs(messages) do
     if message.role == "assistant" then

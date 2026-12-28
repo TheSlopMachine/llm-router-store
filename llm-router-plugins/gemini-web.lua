@@ -635,7 +635,7 @@ local function run_completion(ctx, credential_id, account, model, request, tool_
   local payload = {
     account = credential_id,
     cookies = cookies_list(account, saved_cookies),
-    prompt = prompt_tools.format_messages(messages, tool_context),
+    prompt = prompt_tools.format_messages(messages, tool_context, { prefer_fenced_json = true }),
     model = spec and spec.egress_model or model,
     reasoning_effort = request.reasoning_effort,
     conversation_url = reused_chat and reused_chat.conversation_url or nil,
