@@ -5,12 +5,18 @@ local ui = require("ui")
 local errors = require("errors")
 local crypto = require("crypto")
 local regex = require("regex")
+local encoding = require("encoding")
 local text = require("text")
 local time = require("time")
 local t = ui.t
 
 local SHARD_OF_PATTERN = regex.compile("^(.+)-([0-9]+)-of-([0-9]+)\\.gguf$", { case_insensitive = true })
 local TRAILING_PART_PATTERN = regex.compile("^(.+)-([0-9]{3,})\\.gguf$", { case_insensitive = true })
+local MODEL_ID_PATTERN = regex.compile("^[a-z0-9][a-z0-9._-]{0,80}$")
+local REPO_PATTERN = regex.compile("^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$")
+local COMMIT_PATTERN = regex.compile("^[0-9a-fA-F]{40}$")
+local HOST_PATTERN = regex.compile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
+local JOB_ID_PATTERN = regex.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 local HOSTS = {
   "huggingface.co", "*.huggingface.co", "hf.co", "*.hf.co",
@@ -29,7 +35,7 @@ plugin.manifest {
   hosts = HOSTS,
   docker = {
     images = {
-      manager = "ghcr.io/theslopmachine/llama-cpp-manager:v1.0.0@sha256:e1dc2e4655a1b395389b0cf91c45e7ab2276bb384e8972c919d371f32db15de0",
+      manager = "ghcr.io/theslopmachine/llama-cpp-manager:v1.0.1@sha256:aa84c121859707671a2fd589e5463d84b17526d178d7ebebb799ad8606a7918b",
       server = "ghcr.io/ggml-org/llama.cpp@sha256:f4f011fbe563d864a1cac994d9f12962c58ce6b2cc62eaf75da758a85e2fb6b2",
       server_cuda = "ghcr.io/ggml-org/llama.cpp@sha256:10d74142ccd8580406e68b1da47d449abec619627e80fb1cce10fc75734fdc3a",
     },
@@ -121,27 +127,27 @@ plugin.locales {
     ["llama.configure.reset"] = "Reset defaults",
     ["llama.configure.save_reload"] = "Save and reload",
     ["llama.configure.auto"] = "Auto",
+    ["llama.configure.on"] = "On",
+    ["llama.configure.off"] = "Off",
+    ["llama.configure.none"] = "None",
+    ["llama.configure.deepseek"] = "DeepSeek",
+    ["llama.configure.linear"] = "Linear",
+    ["llama.configure.yarn"] = "YaRN",
     ["llama.configure.custom"] = "Custom",
     ["llama.configure.cpu_hint"] = "Running on CPU. Switch to NVIDIA in Running -> Settings to offload layers to a GPU.",
     ["llama.configure.sampling_hint"] = "Defaults applied when a request omits sampling parameters.",
     ["llama.configure.kv_hint"] = "Lower precision reduces KV cache memory (~2x for q8_0, ~4x for q4_0) and updates Estimated RAM above.",
     ["llama.remove"] = "Remove",
     ["llama.remove.confirm"] = "Remove this model from the library?",
-    ["llama.download"] = "Download",
     ["llama.import"] = "Import",
     ["llama.url"] = "Import from URL",
-    ["llama.files"] = "Model files",
-    ["llama.back.library"] = "Library",
-    ["llama.back.catalog"] = "Catalog",
-    ["llama.back.model"] = "Model",
     ["llama.save"] = "Save",
-    ["llama.advanced"] = "Advanced",
     ["llama.ctx"] = "Context size",
     ["llama.ctx.preset"] = "Context preset",
     ["llama.ctx.hint"] = "Model maximum: {max} tokens.",
     ["llama.ngl"] = "GPU layers",
     ["llama.ngl.mode"] = "GPU layer offloading",
-    ["llama.ngl.hint"] = "Number of transformer layers kept on the GPU (0 to 999).",
+    ["llama.ngl.hint"] = "Number of transformer layers kept on the GPU (1 to 999).",
     ["llama.threads"] = "Threads",
     ["llama.threads.hint"] = "1 to {max} allocated CPUs.",
     ["llama.threads_batch"] = "Batch threads",
@@ -172,7 +178,7 @@ plugin.locales {
     ["llama.context_shift"] = "Context shift",
     ["llama.jinja"] = "Jinja templates",
     ["llama.rope_scaling"] = "RoPE scaling",
-    ["llama.rope_scaling.hint"] = "Leave at none unless extending context beyond training length.",
+    ["llama.rope_scaling.hint"] = "Leave at None unless extending context beyond training length.",
     ["llama.temperature"] = "Temperature",
     ["llama.top_p"] = "Top P",
     ["llama.top_k"] = "Top K",
@@ -199,7 +205,6 @@ plugin.locales {
     ["llama.ram"] = "RAM",
     ["llama.state"] = "State",
     ["llama.downloads"] = "Downloads",
-    ["llama.likes"] = "Likes",
     ["llama.error.repo"] = "Repository could not be loaded.",
     ["llama.error.ctx"] = "Context size is out of range.",
     ["llama.error.threads"] = "Threads exceed the allocated CPU.",
@@ -301,27 +306,27 @@ plugin.locales {
     ["llama.configure.reset"] = "Сбросить",
     ["llama.configure.save_reload"] = "Сохранить и перезапустить",
     ["llama.configure.auto"] = "Авто",
+    ["llama.configure.on"] = "Вкл",
+    ["llama.configure.off"] = "Выкл",
+    ["llama.configure.none"] = "Нет",
+    ["llama.configure.deepseek"] = "DeepSeek",
+    ["llama.configure.linear"] = "Линейное",
+    ["llama.configure.yarn"] = "YaRN",
     ["llama.configure.custom"] = "Вручную",
     ["llama.configure.cpu_hint"] = "Выбран CPU. Переключитесь на NVIDIA в Запущенные -> Настройки для переноса слоёв на GPU.",
     ["llama.configure.sampling_hint"] = "Значения по умолчанию, если запрос не задаёт параметры сэмплинга.",
     ["llama.configure.kv_hint"] = "Пониженная точность уменьшает объём KV-кэша (~2x для q8_0, ~4x для q4_0) и сразу обновляет оценку RAM.",
     ["llama.remove"] = "Удалить",
     ["llama.remove.confirm"] = "Удалить эту модель из библиотеки?",
-    ["llama.download"] = "Скачать",
     ["llama.import"] = "Импортировать",
     ["llama.url"] = "Импорт по URL",
-    ["llama.files"] = "Файлы модели",
-    ["llama.back.library"] = "Библиотека",
-    ["llama.back.catalog"] = "Каталог",
-    ["llama.back.model"] = "Модель",
     ["llama.save"] = "Сохранить",
-    ["llama.advanced"] = "Дополнительно",
     ["llama.ctx"] = "Размер контекста",
     ["llama.ctx.preset"] = "Пресет контекста",
     ["llama.ctx.hint"] = "Максимум модели: {max} токенов.",
     ["llama.ngl"] = "Слои GPU",
     ["llama.ngl.mode"] = "Перенос слоёв на GPU",
-    ["llama.ngl.hint"] = "Число слоёв на GPU (от 0 до 999).",
+    ["llama.ngl.hint"] = "Число слоёв на GPU (от 1 до 999).",
     ["llama.threads"] = "Потоки",
     ["llama.threads.hint"] = "От 1 до {max} выделенных CPU.",
     ["llama.threads_batch"] = "Потоки пакета",
@@ -379,7 +384,6 @@ plugin.locales {
     ["llama.ram"] = "RAM",
     ["llama.state"] = "Состояние",
     ["llama.downloads"] = "Загрузки",
-    ["llama.likes"] = "Отметки",
     ["llama.error.repo"] = "Не удалось загрузить репозиторий.",
     ["llama.error.ctx"] = "Размер контекста вне диапазона.",
     ["llama.error.threads"] = "Число потоков больше выделенного CPU.",
@@ -409,6 +413,8 @@ plugin.locales {
 local MANAGER_PORT = 8090
 local SERVER_PORT = 8080
 local MANAGER_TIMEOUT = "20s"
+local MAX_CTX_LIMIT = 1048576
+local MAX_ERROR_BYTES = 500
 local CACHE_TYPES = { f16 = true, q8_0 = true, q4_0 = true }
 local CACHE_BYTES = { f16 = 2, q8_0 = 1, q4_0 = 0.5 }
 local FLASH_MODES = { auto = true, on = true, off = true }
@@ -417,9 +423,21 @@ local REASONING_FORMATS = { auto = true, deepseek = true, none = true }
 local ROPE_SCALING_MODES = { none = true, linear = true, yarn = true }
 local CTX_PRESETS = { 2048, 4096, 8192, 16384, 32768 }
 
-local function whole(value)
+local function finite(value)
   local number = tonumber(value)
+  if not number or number ~= number or number == math.huge or number == -math.huge then return nil end
+  return number
+end
+
+local function whole(value)
+  local number = finite(value)
   if not number or number ~= math.floor(number) then return nil end
+  return number
+end
+
+local function nonnegative_number(value)
+  local number = finite(value)
+  if not number or number < 0 then return 0 end
   return number
 end
 
@@ -433,22 +451,38 @@ local function search_text(query, fallback)
   return ""
 end
 
+local function slice_rows(rows, query)
+  local total = #rows
+  local offset = query and math.max(0, whole(query.offset) or 0) or 0
+  local limit = query and whole(query.limit) or nil
+  if not limit or limit <= 0 or limit > 200 then limit = 200 end
+  if offset == 0 and total <= limit then return { total = total, rows = rows } end
+  local page = {}
+  local last = math.min(total, offset + limit)
+  for index = offset + 1, last do
+    page[#page + 1] = rows[index]
+  end
+  return { total = total, rows = page }
+end
+
 local function format_bytes(value)
-  local amount = tonumber(value) or 0
+  local amount = nonnegative_number(value)
   local units = { "B", "KiB", "MiB", "GiB", "TiB" }
   local index = 1
   while amount >= 1024 and index < #units do
     amount = amount / 1024
     index = index + 1
   end
-  if index == 1 then return string.format("%d %s", amount, units[index]) end
+  if index == 1 then return string.format("%d %s", math.floor(amount), units[index]) end
   return string.format("%.1f %s", amount, units[index])
 end
 
 local function format_count(value)
-  local number = math.floor(tonumber(value) or 0)
+  local number = finite(value)
+  if not number then return "0" end
+  number = math.floor(number)
   local sign = number < 0 and "-" or ""
-  local digits = tostring(math.abs(number))
+  local digits = string.format("%.0f", math.abs(number))
   local formatted = digits:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
   return sign .. formatted
 end
@@ -463,18 +497,59 @@ local function dirname(path)
   return string.match(path, "^(.*)/[^/]+$") or ""
 end
 
+local function is_gguf(path)
+  return type(path) == "string" and text.ends_with(string.lower(path), ".gguf")
+end
+
+local function strip_gguf_ext(name)
+  if is_gguf(name) then return string.sub(name, 1, #name - 5) end
+  return name or ""
+end
+
 local function slug(path)
-  local name = basename(path or "model")
-  name = string.lower(string.gsub(name, "%.gguf$", ""))
+  local name = strip_gguf_ext(basename(path or "model"))
+  name = string.lower(name)
   name = string.gsub(name, "[^a-z0-9._-]", "-")
-  name = string.gsub(name, "^[-.]+", "")
+  name = string.gsub(name, "^[-._]+", "")
   if name == "" then name = "model" end
   if #name > 80 then name = string.sub(name, 1, 80) end
   return name
 end
 
-local function is_gguf(path)
-  return text.ends_with(string.lower(path or ""), ".gguf")
+local function valid_model_id(id)
+  return type(id) == "string" and MODEL_ID_PATTERN:test(id)
+end
+
+local function valid_repo(repo)
+  if type(repo) ~= "string" or not REPO_PATTERN:test(repo) then return false end
+  if string.find(repo, "..", 1, true) then return false end
+  local owner, name = string.match(repo, "^([^/]+)/([^/]+)$")
+  if not owner or not name then return false end
+  if owner == "." or name == "." then return false end
+  return true
+end
+
+local function valid_commit(commit)
+  return type(commit) == "string" and COMMIT_PATTERN:test(commit)
+end
+
+local function valid_job_id(id)
+  return type(id) == "string" and JOB_ID_PATTERN:test(id)
+end
+
+local function safe_filename(name)
+  if not nonempty(name) or name == "." or name == ".." then return false end
+  if string.find(name, "[/\\]") or string.find(name, "%c") then return false end
+  return true
+end
+
+local function safe_repo_path(path)
+  if not nonempty(path) or text.starts_with(path, "/") then return false end
+  if string.find(path, "\\", 1, true) or string.find(path, "%c") then return false end
+  for _, part in ipairs(text.split(path, "/", { plain = true })) do
+    if part == "" or part == "." or part == ".." then return false end
+  end
+  return true
 end
 
 local function shard_parts(path)
@@ -484,6 +559,7 @@ local function shard_parts(path)
 end
 
 local function model_label(model)
+  if type(model) ~= "table" then return "" end
   local id = model.id or ""
   local name = model.display_name
   if not nonempty(name) or string.lower(name) == "llama" or name == id then
@@ -494,6 +570,7 @@ end
 
 local function host_allowed(host)
   host = string.lower(host or "")
+  if not HOST_PATTERN:test(host) then return false end
   for _, pattern in ipairs(HOSTS) do
     if pattern == host then return true end
     if text.starts_with(pattern, "*.") then
@@ -507,13 +584,62 @@ local function host_allowed(host)
 end
 
 local function url_host(raw)
-  if not text.starts_with(raw or "", "https://") then return nil end
-  local rest = string.match(raw, "^https://([^/?#]+)")
-  if not rest then return nil end
-  rest = string.match(rest, "@(.+)$") or rest
-  local host = string.match(rest, "^%[([^%]]+)%]") or string.match(rest, "^([^:]+)")
-  if not host or host == "" then return nil end
+  if type(raw) ~= "string" or raw == "" then return nil end
+  if string.find(raw, "[\\ \t\r\n%c]") then return nil end
+  if not text.starts_with(string.lower(raw), "https://") then return nil end
+  local parsed = errors.try(encoding.url.parse, raw)
+  if type(parsed) ~= "table" or parsed.scheme ~= "https" then return nil end
+  if parsed.user ~= nil or parsed.password ~= nil then return nil end
+  if parsed.port ~= nil and parsed.port ~= 443 then return nil end
+  local host = parsed.host
+  if not nonempty(host) then return nil end
   return string.lower(host)
+end
+
+local function replace_plain(value, needle, replacement)
+  if not nonempty(value) or not nonempty(needle) then return value end
+  return table.concat(text.split(value, needle, { plain = true }), replacement)
+end
+
+local function redact_secrets(value, ctx)
+  local message = tostring(value or "")
+  if not ctx or message == "" then return message end
+  local secrets = {}
+  if ctx.provider and ctx.provider.settings and nonempty(ctx.provider.settings.hf_token) then
+    secrets[#secrets + 1] = ctx.provider.settings.hf_token
+  end
+  if ctx.storage then
+    local stored_manager = errors.try(function() return ctx.storage("manager"):get("token") end)
+    if nonempty(stored_manager) then secrets[#secrets + 1] = stored_manager end
+    local stored_key = errors.try(function() return ctx.storage("server"):get("api_key") end)
+    if nonempty(stored_key) then secrets[#secrets + 1] = stored_key end
+  end
+  for _, secret in ipairs(secrets) do
+    message = replace_plain(message, secret, "[redacted]")
+  end
+  return message
+end
+
+local function truncate_error(message, limit)
+  local text_value = tostring(message or "")
+  local max_bytes = limit or MAX_ERROR_BYTES
+  if #text_value <= max_bytes then return text_value end
+  return text.truncate(text_value, max_bytes)
+end
+
+local function error_message(failure, ctx)
+  local message = failure
+  if type(failure) == "table" then message = failure.message or failure.error end
+  if not nonempty(message) then message = "request failed" end
+  return truncate_error(redact_secrets(message, ctx))
+end
+
+local function copy_table(source)
+  local target = {}
+  if type(source) == "table" then
+    for key, value in pairs(source) do target[key] = value end
+  end
+  return target
 end
 
 local function api_key(ctx)
@@ -551,24 +677,50 @@ local function manager_up(ctx, timeout)
   return container
 end
 
-local function manager_json(ctx, method, path, options)
+local function manager_request(ctx, method, path, options)
   local container = manager_up(ctx)
-  options = options or {}
-  options.bearer = manager_token(ctx)
-  local response = container:http(MANAGER_PORT):request(method, path, options)
+  local request_options = copy_table(options)
+  request_options.bearer = manager_token(ctx)
+  return container:http(MANAGER_PORT):request(method, path, request_options)
+end
+
+local function manager_error_message(ctx, response)
+  local message = response.body
+  local decoded = errors.try(function() return response:json() end)
+  if type(decoded) == "table" and nonempty(decoded.error) then message = decoded.error end
+  if not nonempty(message) then message = "manager request failed" end
+  return truncate_error(redact_secrets(message, ctx))
+end
+
+local function manager_json(ctx, method, path, options)
+  local response = manager_request(ctx, method, path, options)
   if not response.ok then
-    local message = response.body
-    local decoded = errors.try(function() return response:json() end)
-    if decoded and decoded.error then message = decoded.error end
-    error(errors.unavailable(message ~= "" and message or "manager request failed"))
+    error(errors.unavailable(manager_error_message(ctx, response)))
   end
   if response.body == "" then return {} end
-  return response:json()
+  local decoded, failure = errors.try(function() return response:json() end)
+  if failure or type(decoded) ~= "table" then
+    error(errors.unavailable("invalid manager response"))
+  end
+  return decoded
+end
+
+local function fetch_download_job(ctx, job_id)
+  local response = manager_request(ctx, "GET", "/downloads/" .. job_id)
+  if response.status == 404 then return nil, "not_found" end
+  if not response.ok then
+    error(errors.unavailable(manager_error_message(ctx, response)))
+  end
+  local decoded, failure = errors.try(function() return response:json() end)
+  if failure or type(decoded) ~= "table" then
+    error(errors.unavailable("invalid manager response"))
+  end
+  return decoded, nil
 end
 
 local function listing_models(ctx)
   local listing = manager_json(ctx, "GET", "/models")
-  if type(listing.models) ~= "table" then
+  if type(listing) ~= "table" or type(listing.models) ~= "table" then
     error(errors.unavailable("manager listing is missing"))
   end
   return listing.models
@@ -580,15 +732,17 @@ end
 
 local function server_cpu(ctx)
   local alloc = allocation(ctx)
-  local row = alloc.containers and alloc.containers.server
-  if row and row.cpu then return math.max(1, math.floor(row.cpu)) end
+  local row = type(alloc) == "table" and alloc.containers and alloc.containers.server
+  local cpu = row and finite(row.cpu)
+  if cpu then return math.max(1, math.floor(cpu)) end
   return 1
 end
 
 local function server_memory(ctx)
   local alloc = allocation(ctx)
-  local row = alloc.containers and alloc.containers.server
-  if row and row.memory_bytes then return row.memory_bytes end
+  local row = type(alloc) == "table" and alloc.containers and alloc.containers.server
+  local memory = row and finite(row.memory_bytes)
+  if memory and memory > 0 then return memory end
   return 2 * 1024 * 1024 * 1024
 end
 
@@ -642,12 +796,15 @@ local function hub_options(ctx)
 end
 
 local function runtime_of(model)
-  local runtime = model.runtime or {}
-  local context = model.context_length or 8192
-  if context > 8192 then context = 8192 end
+  model = type(model) == "table" and model or {}
+  local runtime = type(model.runtime) == "table" and model.runtime or {}
+  local context = finite(model.context_length) or 0
+  if context <= 0 or context > 8192 then context = 8192 end
+  local ctx_value = finite(runtime.ctx)
+  if not ctx_value or ctx_value <= 0 then ctx_value = context end
   return {
-    ctx = runtime.ctx or context,
-    ngl = runtime.ngl or "0",
+    ctx = ctx_value,
+    ngl = runtime.ngl ~= nil and runtime.ngl or "auto",
     threads = runtime.threads,
     threads_batch = runtime.threads_batch or 0,
     batch = runtime.batch or 2048,
@@ -673,14 +830,19 @@ local function runtime_of(model)
     top_k = runtime.top_k ~= nil and runtime.top_k or 40,
     min_p = runtime.min_p ~= nil and runtime.min_p or 0.05,
     repeat_penalty = runtime.repeat_penalty ~= nil and runtime.repeat_penalty or 1.0,
-    template = runtime.template or "",
+    template = type(runtime.template) == "string" and runtime.template or "",
   }
 end
 
+local function is_mmproj(path)
+  local name = string.lower(basename(path))
+  return text.starts_with(name, "mmproj") and is_gguf(path)
+end
+
 local function weight_file(model)
+  if type(model) ~= "table" or not valid_model_id(model.id) then return nil end
   for _, name in ipairs(model.files or {}) do
-    local lower = string.lower(name)
-    if text.ends_with(lower, ".gguf") and not text.starts_with(lower, "mmproj") then
+    if safe_filename(name) and is_gguf(name) and not is_mmproj(name) then
       return "/models/" .. model.id .. "/" .. name
     end
   end
@@ -688,10 +850,13 @@ local function weight_file(model)
 end
 
 local function server_command(ctx, model)
+  local weight = weight_file(model)
+  if not weight then error(errors.unavailable("model weights are missing")) end
   local runtime = runtime_of(model)
-  local threads = runtime.threads or server_cpu(ctx)
+  local threads = whole(runtime.threads) or server_cpu(ctx)
+  if threads < 1 then threads = 1 end
   local command = {
-    "-m", weight_file(model),
+    "-m", weight,
     "--port", tostring(SERVER_PORT),
     "--host", "0.0.0.0",
     "-c", tostring(runtime.ctx),
@@ -706,7 +871,7 @@ local function server_command(ctx, model)
   local device = ctx.provider.settings.device or "cpu"
   table.insert(command, "-ngl")
   if device == "nvidia" then
-    table.insert(command, (runtime.ngl == "0" or runtime.ngl == 0) and "auto" or tostring(runtime.ngl))
+    table.insert(command, (runtime.ngl == nil or runtime.ngl == "0" or runtime.ngl == 0) and "auto" or tostring(runtime.ngl))
     if runtime.kv_offload == false then table.insert(command, "--no-kv-offload") end
   else
     table.insert(command, "0")
@@ -771,9 +936,10 @@ local function server_command(ctx, model)
   if model.embedding then table.insert(command, "--embeddings") end
   if model.vision then
     for _, name in ipairs(model.files or {}) do
-      if text.starts_with(string.lower(name), "mmproj") then
+      if safe_filename(name) and is_mmproj(name) then
         table.insert(command, "--mmproj")
         table.insert(command, "/models/" .. model.id .. "/" .. name)
+        break
       end
     end
   end
@@ -805,16 +971,17 @@ local function find_model(ctx, id)
   return nil
 end
 
-local function log_excerpt(container)
+local function log_excerpt(container, ctx)
   local logs = errors.try(function() return container:logs { tail = 40 } end)
   if type(logs) ~= "string" then return "" end
+  logs = redact_secrets(logs, ctx)
   if #logs > 800 then logs = string.sub(logs, -800) end
   return logs
 end
 
-local function load_failure(container, message)
-  local excerpt = log_excerpt(container)
-  local text_message = message or "model failed to load"
+local function load_failure(container, message, ctx)
+  local excerpt = log_excerpt(container, ctx)
+  local text_message = redact_secrets(message or "model failed to load", ctx)
   if excerpt ~= "" then text_message = text_message .. ": " .. excerpt end
   error(errors.unavailable(text_message, { detail = excerpt }))
 end
@@ -832,12 +999,12 @@ local function wait_health(ctx, container, timeout)
     if ctx:cancelled() then error(errors.cancelled) end
     local status = container:status()
     if status.state == "exited" or status.state == "missing" then
-      load_failure(container, "model failed to load")
+      load_failure(container, "model failed to load", ctx)
     end
     if health_ok(container) then return end
     time.sleep("1s")
   end
-  load_failure(container, "model load timed out")
+  load_failure(container, "model load timed out", ctx)
 end
 
 local function stop_server(ctx)
@@ -867,7 +1034,7 @@ local function load_model(ctx, id)
     ctx.storage("server"):delete("loading")
     ctx:status(nil)
     if errors.is(failure, "unavailable") or errors.is(failure, "docker") or errors.is(failure, "timeout") then
-      load_failure(container, failure.message)
+      load_failure(container, failure.message, ctx)
     end
     error(failure)
   end
@@ -921,10 +1088,8 @@ local function set_error(view, message, tab)
   view.state.error_tab = tab
 end
 
-local function fail_view(view, failure, tab)
-  local message = failure
-  if type(failure) == "table" then message = failure.message or failure.error or "request failed" end
-  set_error(view, message, tab)
+local function fail_view(view, failure, tab, ctx)
+  set_error(view, error_message(failure, ctx), tab)
 end
 
 local function visible_error(state)
@@ -933,24 +1098,17 @@ local function visible_error(state)
   return state.error
 end
 
-local function disk_text(view, disk)
-  return view:t("llama.disk", {
-    used = format_bytes(disk.used_bytes),
-    free = format_bytes(disk.free_bytes),
-  })
-end
-
 local function refresh_library_meta(view, ctx)
-  manager_up(ctx)
-  local alloc = allocation(ctx)
-  view.state.gpu = alloc.gpu == true
   local disk = manager_json(ctx, "GET", "/disk")
-  view.state.disk = disk_text(view, disk)
+  local alloc = allocation(ctx)
+  view.state.gpu = type(alloc) == "table" and alloc.gpu == true
+  view.state.disk_used = disk.used_bytes
+  view.state.disk_free = disk.free_bytes
   view.state.loading = loading_id(ctx)
 end
 
 local function format_context(tokens)
-  local value = tonumber(tokens)
+  local value = finite(tokens)
   if not value or value <= 0 then return "—" end
   if value >= 1024 and value % 1024 == 0 then return tostring(math.floor(value / 1024)) .. "k" end
   if value >= 1000 then return tostring(math.floor(value / 1000 + 0.5)) .. "k" end
@@ -973,6 +1131,7 @@ local function add_unique(list, seen, value)
 end
 
 local function hub_metadata(item)
+  if type(item) ~= "table" then return { input = {}, output = {}, capabilities = {} } end
   local pipeline = string.lower(tostring(item.pipeline_tag or ""))
   local tags = item.tags
   local gguf = type(item.gguf) == "table" and item.gguf or {}
@@ -1063,12 +1222,8 @@ local function capability_badges(view, key_prefix, capabilities)
   return ui.hstack(items)
 end
 
-local function is_mmproj(path)
-  local name = string.lower(basename(path))
-  return text.starts_with(name, "mmproj") and is_gguf(path)
-end
-
 local function library_metadata(model)
+  if type(model) ~= "table" then return { input = {}, output = {}, capabilities = {} } end
   local input, input_seen = {}, {}
   local output, output_seen = {}, {}
   local capabilities, cap_seen = {}, {}
@@ -1133,39 +1288,55 @@ local function group_repo_files(files)
   local plain_files = {}
 
   for _, file in ipairs(files or {}) do
-    if is_mmproj(file.path) then
-      mmprojs[#mmprojs + 1] = file
-    elseif is_aux_file(file.path) then
-      -- Auxiliary draft/MTP weights are not standalone models.
-    else
-      local prefix, index, total = shard_parts(file.path)
-      local folder = dirname(file.path)
-      if prefix then
-        local key = "of:" .. folder .. "/" .. prefix .. ":" .. tostring(total)
-        local group = of_groups[key]
-        if not group then
-          local stem = SHARD_OF_PATTERN:match(basename(file.path)) or basename(file.path)
-          group = {
-            key = key, folder = folder, stem = stem, prefix = prefix,
-            total = total, files = {}, seen = {}, size = 0,
-          }
-          of_groups[key] = group
-        end
-        group.files[#group.files + 1] = file
-        group.seen[index] = true
-        group.size = group.size + (tonumber(file.size) or 0)
+    if type(file) == "table" and safe_repo_path(file.path) then
+      local file_size = nonnegative_number(file.size)
+      if is_mmproj(file.path) then
+        mmprojs[#mmprojs + 1] = file
+      elseif is_aux_file(file.path) then
+        -- Auxiliary draft/MTP weights are not standalone models.
       else
-        local seq_prefix, seq_index = trailing_part(file.path)
-        if seq_prefix and seq_index then
-          local key = "seq:" .. folder .. "/" .. string.lower(seq_prefix)
-          local bucket = seq_candidates[key]
-          if not bucket then
-            bucket = { key = key, folder = folder, stem = seq_prefix, prefix = string.lower(seq_prefix), files = {} }
-            seq_candidates[key] = bucket
+        local prefix, index, total = shard_parts(file.path)
+        local folder = dirname(file.path)
+        if prefix then
+          local key = "of:" .. folder .. "/" .. prefix .. ":" .. tostring(total)
+          local group = of_groups[key]
+          if not group then
+            local stem = SHARD_OF_PATTERN:match(basename(file.path)) or basename(file.path)
+            group = {
+              key = key, folder = folder, stem = stem, prefix = prefix,
+              total = total, files = {}, seen = {}, size = 0, invalid = false,
+            }
+            of_groups[key] = group
           end
-          bucket.files[#bucket.files + 1] = file
+          if not index or not total or total < 1 or index < 1 or index > total or group.seen[index] then
+            group.invalid = true
+          else
+            group.seen[index] = true
+            group.files[#group.files + 1] = file
+            group.size = group.size + file_size
+          end
         else
-          plain_files[#plain_files + 1] = file
+          local seq_prefix, seq_index = trailing_part(file.path)
+          if seq_prefix and seq_index then
+            local key = "seq:" .. folder .. "/" .. string.lower(seq_prefix)
+            local bucket = seq_candidates[key]
+            if not bucket then
+              bucket = {
+                key = key, folder = folder, stem = seq_prefix,
+                prefix = string.lower(seq_prefix), files = {}, entries = {}, seen = {}, invalid = false,
+              }
+              seq_candidates[key] = bucket
+            end
+            if bucket.seen[seq_index] then
+              bucket.invalid = true
+            else
+              bucket.seen[seq_index] = true
+              bucket.entries[#bucket.entries + 1] = { index = seq_index, file = file, size = file_size }
+              bucket.files[#bucket.files + 1] = file
+            end
+          else
+            plain_files[#plain_files + 1] = file
+          end
         end
       end
     end
@@ -1180,32 +1351,49 @@ local function group_repo_files(files)
     end
     group.count = #group.files
     group.found = found
-    group.complete = found == group.total
+    group.complete = (not group.invalid) and group.total >= 1 and found == group.total and group.count == group.total
     variants[#variants + 1] = group
   end
 
   for _, bucket in pairs(seq_candidates) do
-    sort_by_path(bucket.files)
-    if #bucket.files >= 2 then
+    if #bucket.entries >= 2 then
+      table.sort(bucket.entries, function(a, b) return a.index < b.index end)
+      local sorted_files = {}
       local total_size = 0
-      for _, file in ipairs(bucket.files) do total_size = total_size + (tonumber(file.size) or 0) end
+      local contiguous = not bucket.invalid
+      for pos, entry in ipairs(bucket.entries) do
+        sorted_files[pos] = entry.file
+        total_size = total_size + entry.size
+        if pos > 1 and entry.index ~= bucket.entries[pos - 1].index + 1 then
+          contiguous = false
+        end
+      end
+      local expected = bucket.entries[#bucket.entries].index - bucket.entries[1].index + 1
       variants[#variants + 1] = {
         key = bucket.key, folder = bucket.folder, stem = bucket.stem, prefix = bucket.prefix,
-        count = #bucket.files, total = #bucket.files, found = #bucket.files,
-        complete = true, size = total_size, files = bucket.files,
+        count = #sorted_files, total = math.max(#sorted_files, expected), found = #sorted_files,
+        complete = contiguous, size = total_size, files = sorted_files,
       }
-    else
-      plain_files[#plain_files + 1] = bucket.files[1]
+    elseif #bucket.entries == 1 then
+      if bucket.invalid then
+        local entry = bucket.entries[1]
+        variants[#variants + 1] = {
+          key = bucket.key, folder = bucket.folder, stem = bucket.stem, prefix = bucket.prefix,
+          count = 1, total = 1, found = 1, complete = false, size = entry.size, files = { entry.file },
+        }
+      else
+        plain_files[#plain_files + 1] = bucket.entries[1].file
+      end
     end
   end
 
   for _, file in ipairs(plain_files) do
     local folder = dirname(file.path)
-    local stem = string.gsub(basename(file.path), "%.gguf$", "")
+    local stem = strip_gguf_ext(basename(file.path))
     variants[#variants + 1] = {
-      key = "file:" .. file.path, folder = folder, stem = stem, prefix = stem,
+      key = "file:" .. file.path, folder = folder, stem = stem, prefix = string.lower(stem),
       count = 1, total = 1, found = 1, complete = true,
-      size = tonumber(file.size) or 0, files = { file },
+      size = nonnegative_number(file.size), files = { file },
     }
   end
 
@@ -1285,7 +1473,10 @@ local function find_file(files, path)
 end
 
 local function context_bounds(model)
-  local max_ctx = (model and model.context_length) or 131072
+  local max_ctx = finite(model and model.context_length) or 0
+  if max_ctx <= 0 then max_ctx = 131072 end
+  if max_ctx > MAX_CTX_LIMIT then max_ctx = MAX_CTX_LIMIT end
+  max_ctx = math.floor(max_ctx)
   local min_ctx = 256
   if max_ctx < min_ctx then min_ctx = math.max(1, max_ctx) end
   return min_ctx, max_ctx
@@ -1315,21 +1506,34 @@ end
 
 -- Mirrors llama-cpp-manager's estimateRAM, scaled by the selected K/V cache types.
 local function estimate_runtime_ram(model, state)
-  local size = tonumber(model and model.size_bytes) or 0
-  local ctx_len = tonumber(state.ctx) or tonumber(model and model.context_length) or 8192
-  if ctx_len < 1 then ctx_len = 1 end
-  local layers = tonumber(model and model.block_count) or 0
+  local size = nonnegative_number(model and model.size_bytes)
+  local ctx_len = finite(state and state.ctx) or 0
+  if ctx_len <= 0 then
+    ctx_len = finite(model and model.context_length) or 0
+    if ctx_len <= 0 or ctx_len > 8192 then ctx_len = 8192 end
+  end
+  local layers = finite(model and model.block_count) or 0
   if layers <= 0 then layers = 32 end
-  local embed = tonumber(model and model.embedding_length) or 0
+  local embed = finite(model and model.embedding_length) or 0
   if embed <= 0 then embed = 4096 end
-  local kb = CACHE_BYTES[state.cache_k] or 2
-  local vb = CACHE_BYTES[state.cache_v] or 2
+  local kb = CACHE_BYTES[state and state.cache_k] or 2
+  local vb = CACHE_BYTES[state and state.cache_v] or 2
   local kv = math.floor(layers * ctx_len * embed * (kb + vb))
   return size + kv + 256 * 1024 * 1024
 end
 
+local function model_estimated_ram(model)
+  local runtime = type(model and model.runtime) == "table" and model.runtime or nil
+  local has_ram_override = runtime ~= nil and (runtime.ctx ~= nil or runtime.cache_k ~= nil or runtime.cache_v ~= nil)
+  if has_ram_override or not finite(model and model.estimated_ram_bytes) then
+    return estimate_runtime_ram(model, runtime_of(model))
+  end
+  return nonnegative_number(model.estimated_ram_bytes)
+end
+
 local function validate_runtime(view, ctx)
   local state = view.state
+  if not valid_model_id(state.configure_id) then return "llama.error.load" end
   local min_ctx, max_ctx = context_bounds(state.model)
   local context = whole(state.ctx)
   if not context or context < min_ctx or context > max_ctx then
@@ -1340,7 +1544,7 @@ local function validate_runtime(view, ctx)
   if not threads or threads < 1 or threads > cpu_limit then
     return "llama.error.threads"
   end
-  local threads_batch = whole(state.threads_batch or 0)
+  local threads_batch = whole(state.threads_batch ~= nil and state.threads_batch or 0)
   if not threads_batch or threads_batch < 0 or threads_batch > 1024 then
     return "llama.error.threads_batch"
   end
@@ -1356,7 +1560,7 @@ local function validate_runtime(view, ctx)
   if not parallel or parallel < 1 or parallel > 64 then
     return "llama.error.parallel"
   end
-  local cache_reuse = whole(state.cache_reuse or 0)
+  local cache_reuse = whole(state.cache_reuse ~= nil and state.cache_reuse or 0)
   if not cache_reuse or cache_reuse < 0 or cache_reuse > 1048576 then
     return "llama.error.cache_reuse"
   end
@@ -1372,10 +1576,10 @@ local function validate_runtime(view, ctx)
   if not top_k or top_k < 0 or top_k > 500 then
     return "llama.error.sampling"
   end
-  local temperature = tonumber(state.temperature)
-  local top_p = tonumber(state.top_p)
-  local min_p = tonumber(state.min_p)
-  local repeat_penalty = tonumber(state.repeat_penalty)
+  local temperature = finite(state.temperature)
+  local top_p = finite(state.top_p)
+  local min_p = finite(state.min_p)
+  local repeat_penalty = finite(state.repeat_penalty)
   if not temperature or temperature < 0 or temperature > 2
     or not top_p or top_p < 0 or top_p > 1
     or not min_p or min_p < 0 or min_p > 1
@@ -1389,17 +1593,19 @@ local function validate_runtime(view, ctx)
   if not REASONING_MODES[state.reasoning] then return "llama.error.reasoning" end
   if not REASONING_FORMATS[state.reasoning_format] then return "llama.error.reasoning_format" end
   if not ROPE_SCALING_MODES[state.rope_scaling] then return "llama.error.rope_scaling" end
-  if type(state.template) == "string" and #state.template > 65536 then
-    return "llama.error.template"
+  if type(state.template) == "string" then
+    if #state.template > 65536 or string.find(state.template, "\0", 1, true) or not encoding.utf8.valid(state.template) then
+      return "llama.error.template"
+    end
   end
   local device = state.device or ctx.provider.settings.device or "cpu"
   if device ~= "nvidia" then
-    state.ngl = "0"
+    if not nonempty(state.ngl) then state.ngl = "auto" end
   elseif state.ngl_mode == "auto" then
     state.ngl = "auto"
   else
     local layers = whole(state.ngl_num)
-    if not layers or layers < 0 or layers > 999 then return "llama.error.ngl" end
+    if not layers or layers < 1 or layers > 999 then return "llama.error.ngl" end
     state.ngl = tostring(layers)
   end
   state.ctx = context
@@ -1419,16 +1625,17 @@ local function validate_runtime(view, ctx)
   return nil
 end
 
-local function apply_runtime_fields(state, runtime, max_ctx)
+local function apply_runtime_fields(state, runtime, max_ctx, model)
   state.ctx = runtime.ctx
   state.ctx_preset = ctx_preset_for(runtime.ctx, max_ctx)
   state.ngl = tostring(runtime.ngl)
-  if state.ngl == "auto" then
+  local default_layers = math.min(999, math.max(1, whole(model and model.block_count) or 32))
+  if state.ngl == "auto" or state.ngl == "0" then
     state.ngl_mode = "auto"
-    state.ngl_num = 0
+    state.ngl_num = default_layers
   else
     state.ngl_mode = "custom"
-    state.ngl_num = whole(state.ngl) or 0
+    state.ngl_num = whole(state.ngl) or default_layers
   end
   state.threads = runtime.threads
   state.threads_batch = runtime.threads_batch
@@ -1459,7 +1666,8 @@ local function apply_runtime_fields(state, runtime, max_ctx)
 end
 
 local function fill_configure(state, ctx, id)
-  local model = find_model(ctx, id) or {}
+  local model = find_model(ctx, id)
+  if not model then return false end
   local runtime = runtime_of(model)
   local max_cpu = server_cpu(ctx)
   runtime.threads = runtime.threads or max_cpu
@@ -1471,7 +1679,8 @@ local function fill_configure(state, ctx, id)
   state.configure_memory = server_memory(ctx)
   state.model = model
   state.loaded = loaded_id(ctx) == id
-  apply_runtime_fields(state, runtime, max_ctx)
+  apply_runtime_fields(state, runtime, max_ctx, model)
+  return true
 end
 
 local function configure_modal(view)
@@ -1492,7 +1701,6 @@ local function configure_modal(view)
     subtitle_parts[#subtitle_parts + 1] = format_bytes(model.size_bytes)
   end
   local preset_options = ctx_preset_options(view, max_ctx)
-  if preset_options then state.ctx_preset = ctx_preset_for(state.ctx, max_ctx) end
 
   return ui.modal {
     key = "configure",
@@ -1518,6 +1726,7 @@ local function configure_modal(view)
           ui.number {
             bind = "ctx", label = t"llama.ctx", min = min_ctx, max = max_ctx, unit = "tok",
             hint = view:t("llama.ctx.hint", { max = tostring(max_ctx) }),
+            on_change = "sync_ctx_preset",
           },
           ui.grid { key = "cfg-general-grid", columns = 2,
             ui.number { bind = "parallel", label = t"llama.parallel", min = 1, max = 64, hint = t"llama.parallel.hint" },
@@ -1527,8 +1736,8 @@ local function configure_modal(view)
             bind = "reasoning", label = t"llama.reasoning", hint = t"llama.reasoning.hint",
             options = {
               { value = "auto", label = view:t("llama.configure.auto") },
-              { value = "on", label = "on" },
-              { value = "off", label = "off" },
+              { value = "on", label = view:t("llama.configure.on") },
+              { value = "off", label = view:t("llama.configure.off") },
             },
           },
           ui.grid { key = "cfg-reasoning-grid", columns = 2,
@@ -1536,8 +1745,8 @@ local function configure_modal(view)
               bind = "reasoning_format", label = t"llama.reasoning_format",
               options = {
                 { value = "auto", label = view:t("llama.configure.auto") },
-                { value = "deepseek", label = "deepseek" },
-                { value = "none", label = "none" },
+                { value = "deepseek", label = view:t("llama.configure.deepseek") },
+                { value = "none", label = view:t("llama.configure.none") },
               },
             },
             ui.number {
@@ -1558,7 +1767,7 @@ local function configure_modal(view)
             },
           }),
           ui.when(is_gpu and state.ngl_mode == "custom", ui.number {
-            bind = "ngl_num", label = t"llama.ngl", min = 0, max = 999, hint = t"llama.ngl.hint",
+            bind = "ngl_num", label = t"llama.ngl", min = 1, max = 999, hint = t"llama.ngl.hint",
           }),
           ui.grid { key = "cfg-perf-threads", columns = 2,
             ui.number {
@@ -1578,8 +1787,8 @@ local function configure_modal(view)
             bind = "flash", label = t"llama.flash", hint = t"llama.flash.hint",
             options = {
               { value = "auto", label = view:t("llama.configure.auto") },
-              { value = "on", label = "on" },
-              { value = "off", label = "off" },
+              { value = "on", label = view:t("llama.configure.on") },
+              { value = "off", label = view:t("llama.configure.off") },
             },
           },
         },
@@ -1607,11 +1816,11 @@ local function configure_modal(view)
         ui.form {
           ui.text { t"llama.configure.sampling_hint", style = "caption", tint = "neutral" },
           ui.grid { key = "cfg-sampling-grid", columns = 2,
-            ui.number { bind = "temperature", label = t"llama.temperature", min = 0, max = 2, step = 0.05 },
-            ui.number { bind = "top_p", label = t"llama.top_p", min = 0, max = 1, step = 0.05 },
+            ui.number { bind = "temperature", label = t"llama.temperature", min = 0, max = 2 },
+            ui.number { bind = "top_p", label = t"llama.top_p", min = 0, max = 1 },
             ui.number { bind = "top_k", label = t"llama.top_k", min = 0, max = 500, hint = t"llama.top_k.hint" },
-            ui.number { bind = "min_p", label = t"llama.min_p", min = 0, max = 1, step = 0.01, hint = t"llama.min_p.hint" },
-            ui.number { bind = "repeat_penalty", label = t"llama.repeat_penalty", min = 0.5, max = 2, step = 0.05, hint = t"llama.repeat_penalty.hint" },
+            ui.number { bind = "min_p", label = t"llama.min_p", min = 0, max = 1, hint = t"llama.min_p.hint" },
+            ui.number { bind = "repeat_penalty", label = t"llama.repeat_penalty", min = 0.5, max = 2, hint = t"llama.repeat_penalty.hint" },
           },
         },
       },
@@ -1623,7 +1832,11 @@ local function configure_modal(view)
           },
           ui.segmented {
             bind = "rope_scaling", label = t"llama.rope_scaling", hint = t"llama.rope_scaling.hint",
-            options = { "none", "linear", "yarn" },
+            options = {
+              { value = "none", label = view:t("llama.configure.none") },
+              { value = "linear", label = view:t("llama.configure.linear") },
+              { value = "yarn", label = view:t("llama.configure.yarn") },
+            },
           },
           ui.input {
             bind = "template", label = t"llama.template", multiline = true, rows = 5,
@@ -1648,8 +1861,10 @@ local function save_configure(view, ctx)
     return
   end
   local state = view.state
+  local target_id = state.configure_id
+  local reloaded = false
   local _, failure = errors.try(function()
-    manager_json(ctx, "PUT", "/models/" .. state.configure_id .. "/runtime", { json = {
+    manager_json(ctx, "PUT", "/models/" .. target_id .. "/runtime", { json = {
       ctx = state.ctx, ngl = state.ngl, threads = state.threads, threads_batch = state.threads_batch,
       batch = state.batch, ubatch = state.ubatch, parallel = state.parallel, flash = state.flash,
       cache_k = state.cache_k, cache_v = state.cache_v, mmap = state.mmap, mlock = state.mlock,
@@ -1661,25 +1876,26 @@ local function save_configure(view, ctx)
       top_k = state.top_k, min_p = state.min_p, repeat_penalty = state.repeat_penalty,
       template = state.template,
     } })
-    if state.loaded then
-      ctx:lock("llama-load", "30s", function()
-        local model = find_model(ctx, state.configure_id)
+    ctx:lock("llama-load", "30s", function()
+      if stored_loaded_id(ctx) == target_id or stored_loading_id(ctx) == target_id then
+        local model = find_model(ctx, target_id)
         if not model then error(errors.model_not_found("model not found")) end
         start_server(ctx, model)
-        ctx.storage("server"):set("loading", state.configure_id)
+        ctx.storage("server"):set("loading", target_id)
         ctx.storage("server"):delete("loaded")
         ctx:status { text = t"llama.status.load", tint = "info", detail = model_label(model) }
-      end)
-    end
+        reloaded = true
+      end
+    end)
   end)
   if failure then
-    local message = failure
-    if type(failure) == "table" then message = failure.message or failure.error or "request failed" end
-    view.state.configure_error = tostring(message)
+    view.state.configure_error = error_message(failure, ctx)
     return
   end
+  if reloaded then view.state.loading = target_id end
   view.state.configure_error = nil
   view.state.configure_id = nil
+  view.state.model = nil
   view:reload("runtime")
   view:reload("library")
 end
@@ -1766,9 +1982,11 @@ local function install_modal(view)
   if step == 1 then
     local needle = string.lower(text.trim(state.install_query or ""))
     local options = {}
+    local selected_visible = false
     for _, variant in ipairs(variants) do
       local hay = string.lower(variant.label .. " " .. variant.stem .. " " .. variant.folder)
       if needle == "" or string.find(hay, needle, 1, true) then
+        if selected and variant.key == selected.key then selected_visible = true end
         local hint
         if not variant.complete then
           hint = view:t("llama.install.incomplete", { found = variant.found, total = variant.total })
@@ -1785,7 +2003,7 @@ local function install_modal(view)
         }
       end
     end
-    local can_next = not blocked and selected ~= nil and selected.complete == true
+    local can_next = not blocked and selected ~= nil and selected.complete == true and selected_visible
     return ui.modal {
       key = "install",
       title = state.install_repo or t"llama.install.title",
@@ -1827,7 +2045,7 @@ local function install_modal(view)
     on_close = "close_install",
     ui.when(blocked, ui.banner { t"llama.gated", tint = "warning" }),
     ui.when(state.install_error, ui.banner { state.install_error, tint = "danger" }),
-    ui.grid { columns = 3,
+    ui.grid { key = "install-stats", columns = 3,
       ui.stat { label = t"llama.install.variant", value = selected and selected.label or "—" },
       ui.stat { label = t"llama.install.files_count", value = tostring(file_count) },
       ui.stat { label = t"llama.install.total_size", value = format_bytes(total_size) },
@@ -1840,14 +2058,33 @@ local function install_modal(view)
   }
 end
 
+local function reset_install_state(state)
+  state.install_open = nil
+  state.install_repo = ""
+  state.install_step = "variant"
+  state.install_query = ""
+  state.install_error = nil
+  state.install_files = {}
+  state.install_gated = false
+  state.install_commit = ""
+  state.install_variant = ""
+  state.install_mmproj = ""
+end
+
+local function reset_upload_state(state)
+  state.upload_open = nil
+  state.upload_source = "file"
+  state.upload_step = "source"
+  state.upload_error = nil
+  state.url = ""
+end
+
 local function close_modals(state)
   state.configure_id = nil
   state.configure_error = nil
-  state.upload_open = nil
-  state.upload_error = nil
-  state.install_open = nil
-  state.install_error = nil
-  state.install_files = {}
+  state.model = nil
+  reset_upload_state(state)
+  reset_install_state(state)
   state.hf_open = nil
   state.hf_token = nil
   state.runtime_open = nil
@@ -1928,12 +2165,11 @@ store_view = ui.view("store", {
       hf_open = nil, runtime_open = nil, runtime_error = nil,
     }
     local _, failure = errors.try(function()
-      manager_up(ctx)
       local disk = manager_json(ctx, "GET", "/disk")
       state.disk_used = disk.used_bytes
       state.disk_free = disk.free_bytes
     end)
-    if failure then state.error = failure.message end
+    if failure then state.error = error_message(failure, ctx) end
     return state
   end,
   secrets = { "hf_token" },
@@ -2015,38 +2251,41 @@ store_view = ui.view("store", {
       local memory = server_memory(ctx)
       local device_label = view:t((view.state.device or ctx.provider.settings.device) == "nvidia" and "llama.device.gpu" or "llama.device.cpu")
       for _, model in ipairs(listing_models(ctx)) do
-        local name = model_label(model)
-        if needle == "" or string.find(string.lower(name .. " " .. (model.id or "")), needle, 1, true) then
-          local over = (tonumber(model.estimated_ram_bytes) or 0) > memory
-          local ram = format_bytes(model.estimated_ram_bytes)
-          if over then ram = ram .. " !" end
-          local status_value = "idle"
-          local state_label = view:t("llama.idle")
-          if loaded == model.id then
-            status_value = "healthy"
-            state_label = view:t("llama.loaded")
-          elseif loading == model.id then
-            status_value = "busy"
-            state_label = view:t("llama.loading")
+        if type(model) == "table" and nonempty(model.id) then
+          local name = model_label(model)
+          if needle == "" or string.find(string.lower(name .. " " .. model.id), needle, 1, true) then
+            local est_ram = model_estimated_ram(model)
+            local over = est_ram > memory
+            local ram = format_bytes(est_ram)
+            if over then ram = ram .. " !" end
+            local status_value = "idle"
+            local state_label = view:t("llama.idle")
+            if loaded == model.id then
+              status_value = "healthy"
+              state_label = view:t("llama.loaded")
+            elseif loading == model.id then
+              status_value = "busy"
+              state_label = view:t("llama.loading")
+            end
+            local is_active = loaded == model.id or loading == model.id
+            rows[#rows + 1] = {
+              id = model.id,
+              name = name,
+              device = device_label,
+              quantization = model.quantization or "—",
+              ram = ram,
+              state = ui.status { key = "status-" .. model.id, value = status_value, state_label },
+              actions = ui.hstack { key = "rt-actions-" .. model.id,
+                is_active
+                  and ui.button { icon = "stop", filled = true, tooltip = view:t("llama.stop"), style = "plain", on_click = "stop" }
+                  or ui.button { icon = "play_arrow", filled = true, tooltip = view:t("llama.load"), style = "plain", confirm = over and view:t("llama.over") or nil, on_click = { "load", id = model.id } },
+                ui.button { icon = "tune", tooltip = view:t("llama.configure"), style = "plain", on_click = { "configure", id = model.id } },
+              },
+            }
           end
-          local is_active = loaded == model.id or loading == model.id
-          rows[#rows + 1] = {
-            id = model.id,
-            name = name,
-            device = device_label,
-            quantization = model.quantization or "—",
-            ram = ram,
-            state = ui.status { key = "status-" .. model.id, value = status_value, state_label },
-            actions = ui.hstack { key = "rt-actions-" .. model.id,
-              is_active
-                and ui.button { icon = "stop", filled = true, tooltip = view:t("llama.stop"), style = "plain", on_click = "stop" }
-                or ui.button { icon = "play_arrow", filled = true, tooltip = view:t("llama.load"), style = "plain", confirm = over and view:t("llama.over") or nil, on_click = { "load", id = model.id } },
-              ui.button { icon = "tune", tooltip = view:t("llama.configure"), style = "plain", on_click = { "configure", id = model.id } },
-            },
-          }
         end
       end
-      return { total = #rows, rows = rows }
+      return slice_rows(rows, query)
     end,
     library = function(view, ctx, query)
       local loaded = loaded_id(ctx)
@@ -2054,29 +2293,31 @@ store_view = ui.view("store", {
       local rows = {}
       local needle = string.lower(search_text(query, view.state.query))
       for _, model in ipairs(listing_models(ctx)) do
-        local name = model_label(model)
-        if needle == "" or string.find(string.lower(name .. " " .. (model.id or "")), needle, 1, true) then
-          local meta = library_metadata(model)
-          local context_tokens = (model.runtime and model.runtime.ctx) or model.context_length
-          local state_label = view:t("llama.idle")
-          if loaded == model.id then state_label = view:t("llama.loaded") end
-          if loading == model.id then state_label = view:t("llama.loading") end
-          rows[#rows + 1] = {
-            id = model.id,
-            name = name,
-            context = format_context(context_tokens),
-            modalities = ui.modalities { key = "lib-mods-" .. model.id, input = meta.input, output = meta.output },
-            capabilities = capability_badges(view, "lib-" .. model.id, meta.capabilities),
-            size = format_bytes(model.size_bytes),
-            state = state_label,
-            actions = ui.hstack { key = "actions-" .. model.id,
-              ui.button { icon = "tune", tooltip = view:t("llama.configure"), style = "plain", on_click = { "configure", id = model.id } },
-              ui.button { icon = "delete", tooltip = view:t("llama.remove"), style = "plain", tint = "danger", confirm = view:t("llama.remove.confirm"), on_click = { "remove", id = model.id } },
-            },
-          }
+        if type(model) == "table" and nonempty(model.id) then
+          local name = model_label(model)
+          if needle == "" or string.find(string.lower(name .. " " .. model.id), needle, 1, true) then
+            local meta = library_metadata(model)
+            local context_tokens = (model.runtime and model.runtime.ctx) or model.context_length
+            local state_label = view:t("llama.idle")
+            if loaded == model.id then state_label = view:t("llama.loaded") end
+            if loading == model.id then state_label = view:t("llama.loading") end
+            rows[#rows + 1] = {
+              id = model.id,
+              name = name,
+              context = format_context(context_tokens),
+              modalities = ui.modalities { key = "lib-mods-" .. model.id, input = meta.input, output = meta.output },
+              capabilities = capability_badges(view, "lib-" .. model.id, meta.capabilities),
+              size = format_bytes(model.size_bytes),
+              state = state_label,
+              actions = ui.hstack { key = "actions-" .. model.id,
+                ui.button { icon = "tune", tooltip = view:t("llama.configure"), style = "plain", on_click = { "configure", id = model.id } },
+                ui.button { icon = "delete", tooltip = view:t("llama.remove"), style = "plain", tint = "danger", confirm = view:t("llama.remove.confirm"), on_click = { "remove", id = model.id } },
+              },
+            }
+          end
         end
       end
-      return { total = #rows, rows = rows }
+      return slice_rows(rows, query)
     end,
     catalog = function(view, ctx, query)
       local search = search_text(query, view.state.catalog_query)
@@ -2090,22 +2331,28 @@ store_view = ui.view("store", {
         error(errors.unavailable("Hugging Face refused the search"))
       end
       if not response.ok then error(errors.unavailable("Hugging Face search failed")) end
+      local items, decode_failure = errors.try(function() return response:json() end)
+      if decode_failure or type(items) ~= "table" then
+        error(errors.unavailable("Hugging Face search failed"))
+      end
       local rows = {}
-      for _, item in ipairs(response:json()) do
-        local meta = hub_metadata(item)
-        local context_tokens = type(item.gguf) == "table" and tonumber(item.gguf.context_length) or nil
-        rows[#rows + 1] = {
-          repo = item.id,
-          name = item.id,
-          context = format_context(context_tokens),
-          modalities = ui.modalities { key = "mods-" .. item.id, input = meta.input, output = meta.output },
-          capabilities = capability_badges(view, item.id, meta.capabilities),
-          downloads = format_count(item.downloads),
-          actions = ui.button {
-            view:t("llama.install"), icon = "download", busy = true,
-            on_click = { "open_install", repo = item.id },
-          },
-        }
+      for _, item in ipairs(items) do
+        if type(item) == "table" and valid_repo(item.id) then
+          local meta = hub_metadata(item)
+          local context_tokens = type(item.gguf) == "table" and tonumber(item.gguf.context_length) or nil
+          rows[#rows + 1] = {
+            repo = item.id,
+            name = item.id,
+            context = format_context(context_tokens),
+            modalities = ui.modalities { key = "mods-" .. item.id, input = meta.input, output = meta.output },
+            capabilities = capability_badges(view, item.id, meta.capabilities),
+            downloads = format_count(item.downloads),
+            actions = ui.button {
+              view:t("llama.install"), icon = "download", busy = true,
+              on_click = { "open_install", repo = item.id },
+            },
+          }
+        end
       end
       return { total = #rows, rows = rows }
     end,
@@ -2113,42 +2360,77 @@ store_view = ui.view("store", {
   actions = {
     refresh = function(view, ctx)
       local _, failure = errors.try(function() refresh_library_meta(view, ctx) end)
-      if failure then fail_view(view, failure) return end
+      if failure then fail_view(view, failure, nil, ctx) return end
       if view.state.job then
-        local job, job_failure = errors.try(function()
-          return manager_json(ctx, "GET", "/downloads/" .. view.state.job)
-        end)
-        if job_failure then fail_view(view, job_failure) return end
-        if job.total and job.total > 0 then view.state.download_pct = math.floor((job.done or 0) * 100 / job.total) end
-        view.state.download = job.file_name or job.state
-        if job.state == "done" or job.state == "error" then
+        if not valid_job_id(view.state.job) then
           view.state.job = nil
           view.state.download = nil
+          view.state.download_pct = nil
           ctx.storage("downloads"):delete("job")
-          if job.state == "error" then set_error(view, job.error) end
           ctx:status(nil)
-          view:reload("library")
-          view:reload("runtime")
-        end
-      end
-      if view.state.loading then
-        local model = errors.try(function() return find_model(ctx, view.state.loading) end)
-        if model then
-          local container = server(ctx, model)
-          local status = container:status()
-          if status.state == "exited" or status.state == "missing" then
-            set_error(view, view:t("llama.error.load") .. " " .. log_excerpt(container))
-            ctx.storage("server"):delete("loading")
-            view.state.loading = nil
-            ctx:status(nil)
-            view:reload("runtime")
-          elseif health_ok(container) then
-            ctx.storage("server"):set("loaded", view.state.loading)
-            ctx.storage("server"):delete("loading")
-            view.state.loading = nil
+        else
+          local job, job_state = nil, nil
+          local _, job_failure = errors.try(function()
+            job, job_state = fetch_download_job(ctx, view.state.job)
+          end)
+          if job_failure then fail_view(view, job_failure, nil, ctx) return end
+          if job_state == "not_found" then
+            view.state.job = nil
+            view.state.download = nil
+            view.state.download_pct = nil
+            ctx.storage("downloads"):delete("job")
             ctx:status(nil)
             view:reload("library")
             view:reload("runtime")
+          elseif type(job) == "table" then
+            local total = finite(job.total) or 0
+            local done = nonnegative_number(job.done)
+            if total > 0 then
+              view.state.download_pct = math.max(0, math.min(100, math.floor(done * 100 / total)))
+            end
+            view.state.download = job.file_name or job.state
+            if job.state == "done" or job.state == "error" then
+              view.state.job = nil
+              view.state.download = nil
+              view.state.download_pct = nil
+              ctx.storage("downloads"):delete("job")
+              if job.state == "error" then set_error(view, error_message(job.error, ctx)) end
+              ctx:status(nil)
+              view:reload("library")
+              view:reload("runtime")
+            end
+          end
+        end
+      end
+      if view.state.loading then
+        local model, find_failure = errors.try(function() return find_model(ctx, view.state.loading) end)
+        if not find_failure then
+          if not model then
+            ctx.storage("server"):delete("loading")
+            view.state.loading = nil
+            ctx:status(nil)
+            view:reload("runtime")
+          else
+            local status, status_failure = errors.try(function()
+              return server(ctx, model):status()
+            end)
+            if not status_failure and type(status) == "table" then
+              local container = server(ctx, model)
+              if status.state == "exited" or status.state == "missing" then
+                set_error(view, view:t("llama.error.load") .. " " .. log_excerpt(container, ctx))
+                ctx.storage("server"):delete("loading")
+                view.state.loading = nil
+                ctx:status(nil)
+                view:reload("runtime")
+              elseif health_ok(container) then
+                ctx.storage("server"):set("loaded", view.state.loading)
+                ctx.storage("server"):delete("loading")
+                view.state.loading = nil
+                ctx:status(nil)
+                view:reload("library")
+                view:reload("runtime")
+              end
+            end
           end
         end
       end
@@ -2164,8 +2446,10 @@ store_view = ui.view("store", {
       view.state.hf_open = nil
       view.state.hf_token = nil
     end,
-    open_runtime_settings = function(view)
+    open_runtime_settings = function(view, ctx)
       close_modals(view.state)
+      local alloc = allocation(ctx)
+      view.state.gpu = type(alloc) == "table" and alloc.gpu == true
       view.state.device_draft = view.state.device or "cpu"
       view.state.runtime_open = true
     end,
@@ -2175,7 +2459,11 @@ store_view = ui.view("store", {
     end,
     save_token = function(view, ctx)
       local token = view.state.hf_token
-      if type(token) ~= "string" then token = ctx.provider.settings.hf_token or "" end
+      if type(token) == "string" then
+        token = text.trim(token)
+      else
+        token = ctx.provider.settings.hf_token or ""
+      end
       view:save_settings { hf_token = token, device = view.state.device or ctx.provider.settings.device or "cpu" }
       view.state.has_token = nonempty(token)
       view.state.hf_token = nil
@@ -2189,6 +2477,8 @@ store_view = ui.view("store", {
         view.state.runtime_error = "unknown device"
         return
       end
+      local alloc = allocation(ctx)
+      view.state.gpu = type(alloc) == "table" and alloc.gpu == true
       if device == "nvidia" and not view.state.gpu then
         view.state.runtime_error = view:t("llama.device.nvidia.unavailable")
         return
@@ -2198,42 +2488,50 @@ store_view = ui.view("store", {
       view.state.runtime_error = nil
       view.state.runtime_open = nil
       view:reload("runtime")
-      local loaded = stored_loaded_id(ctx)
-      if loaded then
+      local active = stored_loaded_id(ctx) or stored_loading_id(ctx)
+      if active then
         local _, failure = errors.try(function()
           ctx:lock("llama-load", "30s", function()
-            local model = find_model(ctx, loaded)
-            if not model then return end
+            local model = find_model(ctx, active)
+            if not model then
+              ctx.storage("server"):delete("loaded")
+              ctx.storage("server"):delete("loading")
+              view.state.loading = nil
+              ctx:status(nil)
+              return
+            end
             start_server(ctx, model)
-            ctx.storage("server"):set("loading", loaded)
+            ctx.storage("server"):set("loading", active)
             ctx.storage("server"):delete("loaded")
-            view.state.loading = loaded
+            view.state.loading = active
             ctx:status { text = t"llama.status.load", tint = "info", detail = model_label(model) }
           end)
         end)
-        if failure then fail_view(view, failure) return end
+        if failure then fail_view(view, failure, nil, ctx) return end
         view:reload("runtime")
       end
       view:toast(view:t("llama.settings.saved"), "success")
     end,
     open_install = function(view, ctx, args)
-      local repo = args.repo or args.key
+      local repo = args and (args.repo or args.key)
       if not nonempty(repo) then return end
       close_modals(view.state)
       view.state.install_open = true
       view.state.install_repo = repo
-      view.state.install_step = "variant"
-      view.state.install_query = ""
-      view.state.install_error = nil
-      view.state.install_files = {}
-      view.state.install_gated = false
-      view.state.install_commit = ""
-      view.state.install_variant = ""
-      view.state.install_mmproj = ""
       view.state.install_has_token = nonempty(ctx.provider.settings.hf_token)
+      if not valid_repo(repo) then
+        view.state.install_error = view:t("llama.error.repo")
+        return
+      end
 
       local options = hub_options(ctx)
-      local info = ctx.http:get("https://huggingface.co/api/models/" .. repo, options)
+      local info, info_failure = errors.try(function()
+        return ctx.http:get("https://huggingface.co/api/models/" .. repo, options)
+      end)
+      if info_failure or not info then
+        view.state.install_error = view:t("llama.error.repo")
+        return
+      end
       if info.status == 401 or info.status == 403 then
         view.state.install_gated = true
         return
@@ -2242,20 +2540,47 @@ store_view = ui.view("store", {
         view.state.install_error = view:t("llama.error.repo")
         return
       end
-      local body = info:json()
+      local body, body_failure = errors.try(function() return info:json() end)
+      if body_failure or type(body) ~= "table" then
+        view.state.install_error = view:t("llama.error.repo")
+        return
+      end
       local commit = body.sha or ""
-      view.state.install_gated = body.gated and true or false
+      local gated = body.gated and true or false
+      view.state.install_gated = gated
       view.state.install_commit = commit
-      local tree = ctx.http:get("https://huggingface.co/api/models/" .. repo .. "/tree/" .. commit, {
-        query = { recursive = "true" }, timeout = "30s",
-        bearer = options.bearer,
-      })
+      if gated and not view.state.install_has_token then return end
+      if not valid_commit(commit) then
+        view.state.install_error = view:t("llama.error.commit")
+        return
+      end
+      local tree, tree_failure = errors.try(function()
+        return ctx.http:get("https://huggingface.co/api/models/" .. repo .. "/tree/" .. commit, {
+          query = { recursive = "true" }, timeout = "30s",
+          bearer = options.bearer,
+        })
+      end)
+      if tree_failure or not tree then
+        view.state.install_error = view:t("llama.error.repo")
+        return
+      end
+      if tree.status == 401 or tree.status == 403 then
+        view.state.install_gated = true
+        return
+      end
+      if not tree.ok then
+        view.state.install_error = view:t("llama.error.repo")
+        return
+      end
+      local tree_items, tree_decode_failure = errors.try(function() return tree:json() end)
+      if tree_decode_failure or type(tree_items) ~= "table" then
+        view.state.install_error = view:t("llama.error.repo")
+        return
+      end
       local files = {}
-      if tree.ok then
-        for _, item in ipairs(tree:json()) do
-          if item.type == "file" and is_gguf(item.path) then
-            files[#files + 1] = { path = item.path, size = item.size or 0, sha256 = item.lfs and item.lfs.oid or nil }
-          end
+      for _, item in ipairs(tree_items) do
+        if type(item) == "table" and item.type == "file" and is_gguf(item.path) and safe_repo_path(item.path) then
+          files[#files + 1] = { path = item.path, size = nonnegative_number(item.size), sha256 = item.lfs and item.lfs.oid or nil }
         end
       end
       view.state.install_files = files
@@ -2267,9 +2592,7 @@ store_view = ui.view("store", {
       end
     end,
     close_install = function(view)
-      view.state.install_open = nil
-      view.state.install_error = nil
-      view.state.install_files = {}
+      reset_install_state(view.state)
     end,
     install_next = function(view)
       local variants, mmprojs = group_repo_files(view.state.install_files or {})
@@ -2292,7 +2615,11 @@ store_view = ui.view("store", {
         state.install_error = view:t("llama.gated")
         return
       end
-      if #(state.install_commit or "") ~= 40 or not string.match(state.install_commit, "^%x+$") then
+      if not valid_repo(state.install_repo) then
+        state.install_error = view:t("llama.error.repo")
+        return
+      end
+      if not valid_commit(state.install_commit) then
         state.install_error = view:t("llama.error.commit")
         return
       end
@@ -2308,10 +2635,18 @@ store_view = ui.view("store", {
       end
       local files = {}
       for _, file in ipairs(selected.files) do
+        if not safe_repo_path(file.path) then
+          state.install_error = view:t("llama.error.repo")
+          return
+        end
         files[#files + 1] = { path = file.path, sha256 = file.sha256 }
       end
       local chosen_mmproj = find_file(mmproj_candidates(mmprojs, selected), state.install_mmproj)
       if chosen_mmproj then
+        if not safe_repo_path(chosen_mmproj.path) then
+          state.install_error = view:t("llama.error.repo")
+          return
+        end
         files[#files + 1] = { path = chosen_mmproj.path, sha256 = chosen_mmproj.sha256 }
       end
       local model_id = slug(selected.prefix ~= "" and selected.prefix or selected.files[1].path)
@@ -2322,21 +2657,26 @@ store_view = ui.view("store", {
         } })
       end)
       if failure then
-        local message = failure
-        if type(failure) == "table" then message = failure.message or failure.error or "request failed" end
-        state.install_error = tostring(message)
+        state.install_error = error_message(failure, ctx)
         return
       end
-      state.install_error = nil
-      state.install_open = nil
-      state.install_files = {}
+      if type(job) ~= "table" or not valid_job_id(job.id) then
+        state.install_error = "invalid manager response"
+        return
+      end
+      reset_install_state(state)
       state.tab = "library"
       state.job = job.id
+      state.download_pct = 0
       ctx.storage("downloads"):set("job", job.id)
       ctx:status { text = t"llama.status.download", tint = "info" }
       view:toast(view:t("llama.install.started"), "success")
     end,
     load = function(view, ctx, args)
+      if not args or not valid_model_id(args.id) then
+        fail_view(view, "model not found", nil, ctx)
+        return
+      end
       local _, failure = errors.try(function()
         ctx:lock("llama-load", "30s", function()
           local current = find_model(ctx, args.id)
@@ -2349,7 +2689,7 @@ store_view = ui.view("store", {
           ctx:status { text = t"llama.status.load", tint = "info", detail = model_label(current) }
         end)
       end)
-      if failure then fail_view(view, failure) return end
+      if failure then fail_view(view, failure, nil, ctx) return end
       view:reload("library")
       view:reload("runtime")
     end,
@@ -2361,17 +2701,37 @@ store_view = ui.view("store", {
           ctx:status(nil)
         end)
       end)
-      if failure then fail_view(view, failure) return end
+      if failure then fail_view(view, failure, nil, ctx) return end
       view:reload("runtime")
       view:reload("library")
     end,
     configure = function(view, ctx, args)
+      if not args or not valid_model_id(args.id) then
+        fail_view(view, "model not found", nil, ctx)
+        return
+      end
       close_modals(view.state)
-      fill_configure(view.state, ctx, args.id)
+      local found, failure = errors.try(function()
+        return fill_configure(view.state, ctx, args.id)
+      end)
+      if failure then
+        fail_view(view, failure, nil, ctx)
+        return
+      end
+      if not found then
+        fail_view(view, "model not found", nil, ctx)
+        view:reload("runtime")
+        view:reload("library")
+      end
     end,
     close_configure = function(view)
       view.state.configure_id = nil
       view.state.configure_error = nil
+      view.state.model = nil
+    end,
+    sync_ctx_preset = function(view)
+      local _, max_ctx = context_bounds(view.state.model)
+      view.state.ctx_preset = ctx_preset_for(view.state.ctx, max_ctx)
     end,
     apply_ctx_preset = function(view)
       local preset = whole(view.state.ctx_preset)
@@ -2383,7 +2743,7 @@ store_view = ui.view("store", {
       local _, max_ctx = context_bounds(model)
       local defaults = runtime_of({ context_length = model.context_length })
       defaults.threads = state.configure_max_cpu or 1
-      apply_runtime_fields(state, defaults, max_ctx)
+      apply_runtime_fields(state, defaults, max_ctx, model)
       state.configure_error = nil
     end,
     open_upload = function(view)
@@ -2395,8 +2755,7 @@ store_view = ui.view("store", {
       view.state.url = ""
     end,
     close_upload = function(view)
-      view.state.upload_open = nil
-      view.state.upload_error = nil
+      reset_upload_state(view.state)
     end,
     upload_next = function(view)
       view.state.upload_step = "details"
@@ -2408,28 +2767,34 @@ store_view = ui.view("store", {
     end,
     save = function(view, ctx) save_configure(view, ctx) end,
     remove = function(view, ctx, args)
+      if not args or not valid_model_id(args.id) then
+        fail_view(view, "model not found", nil, ctx)
+        return
+      end
       local _, failure = errors.try(function()
         ctx:lock("llama-load", "30s", function()
           if stored_loaded_id(ctx) == args.id or stored_loading_id(ctx) == args.id then
             stop_server(ctx)
+            view.state.loading = nil
+            ctx:status(nil)
           end
           manager_json(ctx, "DELETE", "/models/" .. args.id)
         end)
       end)
-      if failure then fail_view(view, failure) return end
+      if failure then fail_view(view, failure, nil, ctx) return end
       view:reload("library")
       view:reload("runtime")
     end,
-    uploaded = function(view)
-      view.state.upload_error = nil
-      view.state.upload_open = nil
+    uploaded = function(view, _, args)
+      if type(args) == "table" and args.pending == true then return end
+      reset_upload_state(view.state)
       view:reload("library")
       view:reload("runtime")
       view:toast(view:t("llama.status.uploaded"), "success")
     end,
     import_url = function(view, ctx)
-      local url = view.state.url or ""
-      if not text.starts_with(url, "https://") then
+      local url = text.trim(view.state.url or "")
+      if not text.starts_with(string.lower(url), "https://") then
         view.state.upload_error = view:t("llama.error.url")
         return
       end
@@ -2442,17 +2807,20 @@ store_view = ui.view("store", {
         return manager_json(ctx, "POST", "/downloads", { json = { source = "url", url = url } })
       end)
       if failure then
-        local message = failure
-        if type(failure) == "table" then message = failure.message or failure.error or "request failed" end
-        view.state.upload_error = tostring(message)
+        view.state.upload_error = error_message(failure, ctx)
         return
       end
-      view.state.upload_error = nil
-      view.state.upload_open = nil
-      view.state.url = ""
+      if type(job) ~= "table" or not valid_job_id(job.id) then
+        view.state.upload_error = "invalid manager response"
+        return
+      end
+      reset_upload_state(view.state)
+      view.state.tab = "library"
       view.state.job = job.id
+      view.state.download_pct = 0
       ctx.storage("downloads"):set("job", job.id)
       ctx:status { text = t"llama.status.download", tint = "info" }
+      view:toast(view:t("llama.install.started"), "success")
     end,
   },
 })
@@ -2472,15 +2840,17 @@ plugin.provider("llama-cpp", {
   models = function(ctx)
     local cards = {}
     for _, model in ipairs(listing_models(ctx)) do
-      local card = {
-        name = model.id,
-        display_name = model_label(model),
-        serves = model.embedding and { "embeddings" } or { "chat" },
-        context_window = (model.runtime and model.runtime.ctx) or model.context_length,
-        pricing = { input = 0, output = 0 },
-      }
-      if model.vision then card.input_modalities = { "text", "image" } end
-      cards[#cards + 1] = card
+      if type(model) == "table" and valid_model_id(model.id) then
+        local card = {
+          name = model.id,
+          display_name = model_label(model),
+          serves = model.embedding and { "embeddings" } or { "chat" },
+          context_window = (model.runtime and model.runtime.ctx) or model.context_length,
+          pricing = { input = 0, output = 0 },
+        }
+        if model.vision then card.input_modalities = { "text", "image" } end
+        cards[#cards + 1] = card
+      end
     end
     return cards
   end,
@@ -2507,10 +2877,13 @@ plugin.provider("llama-cpp", {
   embeddings = function(ctx, request)
     local response = server_request(ctx, request.model, "POST", "/v1/embeddings", { json = request, timeout = "2m" })
     if not response.ok then error(errors.from_response(response)) end
-    local body = response:json()
+    local body, decode_failure = errors.try(function() return response:json() end)
+    if decode_failure or type(body) ~= "table" then
+      error(errors.upstream("invalid embeddings response"))
+    end
     local vectors = {}
-    for index, item in ipairs(body.data or {}) do vectors[index] = item.embedding end
-    return { vectors = vectors, usage = { input_tokens = body.usage and body.usage.prompt_tokens or 0 } }
+    for index, item in ipairs(type(body.data) == "table" and body.data or {}) do vectors[index] = item.embedding end
+    return { vectors = vectors, usage = { input_tokens = type(body.usage) == "table" and body.usage.prompt_tokens or 0 } }
   end,
   test_model = function(ctx, model)
     if model.family == "embeddings" then
@@ -2519,10 +2892,10 @@ plugin.provider("llama-cpp", {
           json = { model = model.name, input = { "hi" } }, timeout = "2m",
         })
       end)
-      if failure then return "unhealthy", failure.message end
-      if not response.ok then return "unhealthy", response.body end
-      local body = response:json()
-      local vector = body.data and body.data[1] and body.data[1].embedding
+      if failure then return "unhealthy", error_message(failure, ctx) end
+      if not response.ok then return "unhealthy", truncate_error(redact_secrets(response.body, ctx)) end
+      local body = errors.try(function() return response:json() end)
+      local vector = type(body) == "table" and body.data and body.data[1] and body.data[1].embedding
       return "healthy", nil, vector and tostring(#vector) or ""
     end
     local response, failure = errors.try(function()
@@ -2531,10 +2904,10 @@ plugin.provider("llama-cpp", {
         timeout = "2m",
       })
     end)
-    if failure then return "unhealthy", failure.message end
-    if not response.ok then return "unhealthy", response.body end
-    local body = response:json()
-    local choice = body.choices and body.choices[1]
+    if failure then return "unhealthy", error_message(failure, ctx) end
+    if not response.ok then return "unhealthy", truncate_error(redact_secrets(response.body, ctx)) end
+    local body = errors.try(function() return response:json() end)
+    local choice = type(body) == "table" and body.choices and body.choices[1]
     return "healthy", nil, choice and choice.message and choice.message.content or ""
   end,
   lifecycle = {
