@@ -20,7 +20,8 @@
     "deepseek-web.lua",
     "qwen-web.lua",
     "mock-openai-server.lua",
-    "gemini-web.lua"
+    "gemini-web.lua",
+    "llama-cpp.lua"
   ],
   "libraries": [
     "bridge-client.lua",
