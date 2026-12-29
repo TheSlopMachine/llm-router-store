@@ -7,7 +7,7 @@ plugin.manifest {
   name = "Spys Proxy List",
   version = "3.0.0",
   api = "3.0",
-  description = "Free proxy list from spys.me (proxy.txt http/https, socks.txt socks5)",
+  description = "Free HTTP and SOCKS proxies from spys.me.",
   hosts = { "spys.me" },
 }
 

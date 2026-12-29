@@ -15,7 +15,7 @@ plugin.manifest {
   name = "Groq",
   version = "7.0.0",
   api = "3.0",
-  description = "Groq API: chat/reasoning, Whisper transcription/translation, Orpheus text-to-speech",
+  description = "Fast inference and audio API.",
   hosts = { "api.groq.com" },
   icon = ICON,
 }

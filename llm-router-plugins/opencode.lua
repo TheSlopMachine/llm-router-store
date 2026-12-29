@@ -17,7 +17,7 @@ plugin.manifest {
   name = "OpenCode",
   version = "2.1.0",
   api = "3.0",
-  description = "The free OpenCode models through the official OpenCode in a container. No key required.",
+  description = "Free OpenCode models without a key.",
   license = "MIT",
   homepage = "https://github.com/TheSlopMachine/llm-router-store",
   hosts = { "opencode.ai", "models.opencode.ai", "models.dev" },

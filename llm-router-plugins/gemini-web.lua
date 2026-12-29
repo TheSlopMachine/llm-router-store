@@ -21,7 +21,7 @@ plugin.manifest {
   name = "Gemini Web",
   version = "2.1.0",
   api = "3.0",
-  description = "Gemini web chat (gemini.google.com) with your account through a headless browser in Docker: streaming, thinking, tools, images and files",
+  description = "Gemini models via web chat.",
   license = "MIT",
   icon = "https://www.gstatic.com/lamda/images/gemini_sparkle_4g_512_lt_f94943af3be039176192d.png",
   hosts = {

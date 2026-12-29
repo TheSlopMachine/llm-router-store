@@ -20,7 +20,7 @@ plugin.manifest {
   name = "DeepSeek Web",
   version = "2.0.0",
   api = "3.0",
-  description = "DeepSeek web chat through ds-web-server in a Docker container: thinking, streaming, tools, files, web search",
+  description = "DeepSeek models via web chat.",
   license = "MIT",
   hosts = { "chat.deepseek.com", "fe-static.deepseek.com", "hif-leim.deepseek.com", "hif-dliq.deepseek.com" },
   icon = "https://www.deepseek.com/favicon.ico",

@@ -25,7 +25,7 @@ plugin.manifest {
   name = "Claude",
   version = "2.0.2",
   api = "3.0",
-  description = "Claude models with an Anthropic API key or with your own Claude subscription. The subscription runs the official Claude Code in a container.",
+  description = "Claude via API key or subscription.",
   license = "MIT",
   homepage = "https://github.com/TheSlopMachine/llm-router-store",
   hosts = {

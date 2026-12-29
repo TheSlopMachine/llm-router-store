@@ -6,7 +6,7 @@ plugin.manifest {
   name = "Monosans Proxy List",
   version = "5.0.0",
   api = "3.0",
-  description = "Free proxy list from monosans (proxies/all.txt; http/socks4/socks5)",
+  description = "Free HTTP and SOCKS proxies from monosans.",
   hosts = { "cdn.jsdelivr.net" },
 }
 

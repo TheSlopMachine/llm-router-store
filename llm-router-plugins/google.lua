@@ -17,7 +17,7 @@ plugin.manifest {
   name = "Google AI Studio",
   version = "8.0.1",
   api = "3.0",
-  description = "Google Gemini models via the AI Studio API: chat, streaming, tools, embeddings, speech, transcription and image generation",
+  description = "Gemini models via API.",
   hosts = { "generativelanguage.googleapis.com" },
   icon = "https://www.gstatic.com/lamda/images/favicon_v1_150160cddff7f294ce30.svg",
 }

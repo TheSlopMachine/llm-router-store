@@ -7,7 +7,7 @@ plugin.manifest {
   name = "Proxyscrape Proxy List",
   version = "3.0.0",
   api = "3.0",
-  description = "Free proxy list from proxyscrape v2 API (http, socks4, socks5)",
+  description = "Free HTTP and SOCKS proxies from Proxyscrape.",
   hosts = { "api.proxyscrape.com" },
 }
 

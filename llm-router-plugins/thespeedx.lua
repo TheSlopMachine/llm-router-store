@@ -7,7 +7,7 @@ plugin.manifest {
   name = "TheSpeedX Proxy List",
   version = "5.0.0",
   api = "3.0",
-  description = "Free proxy list from TheSpeedX (http.txt, socks4.txt, socks5.txt)",
+  description = "Free HTTP and SOCKS proxies from TheSpeedX.",
   hosts = { "cdn.jsdelivr.net" },
 }
 

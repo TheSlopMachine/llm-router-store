@@ -18,7 +18,7 @@ plugin.manifest {
   name = "Codex",
   version = "2.0.5",
   api = "3.0",
-  description = "OpenAI models with your own ChatGPT plan. The official Codex runs in a container.",
+  description = "OpenAI models via your ChatGPT plan.",
   license = "MIT",
   homepage = "https://github.com/TheSlopMachine/llm-router-store",
   hosts = { "chatgpt.com", "auth.openai.com", "api.openai.com", "openai.com" },

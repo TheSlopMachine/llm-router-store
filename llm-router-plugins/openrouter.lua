@@ -13,7 +13,7 @@ plugin.manifest {
   name = "OpenRouter",
   version = "3.0.0",
   api = "3.0",
-  description = "OpenRouter API: chat (unary and streaming), embeddings, speech-to-text, text-to-speech, image and video generation, model discovery and health probes",
+  description = "Unified API across model providers.",
   hosts = { "openrouter.ai" },
   icon = "https://openrouter.ai/favicon.ico",
 }

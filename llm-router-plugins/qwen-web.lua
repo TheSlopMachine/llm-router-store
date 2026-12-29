@@ -34,7 +34,7 @@ plugin.manifest {
   name = "Qwen Web",
   version = "2.0.1",
   api = "3.0",
-  description = "Qwen web chat (chat.qwen.ai) with your account through a headless browser in Docker: streaming, thinking, tools, web search",
+  description = "Qwen models via web chat.",
   license = "MIT",
   icon = "https://chat.qwen.ai/static/favicon.png",
   libraries = {

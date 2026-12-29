@@ -10,7 +10,7 @@ plugin.manifest {
   name = "Mock OpenAI Server",
   version = "2.0.0",
   api = "3.0",
-  description = "Mock OpenAI API in a Docker container: chat, streaming, embeddings, images, speech, transcription",
+  description = "Mock OpenAI API for testing.",
   license = "MIT",
   hosts = { "codeload.github.com" },
   docker = {

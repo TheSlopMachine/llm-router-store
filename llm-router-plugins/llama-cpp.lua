@@ -25,7 +25,7 @@ plugin.manifest {
   name = "llama.cpp",
   version = "1.0.9",
   api = "3.0",
-  description = "Self-hosted GGUF models through llama.cpp.",
+  description = "Run local GGUF models.",
   license = "MIT",
   homepage = "https://github.com/TheSlopMachine/llm-router-store",
   icon = "https://llama.app/favicon.ico",

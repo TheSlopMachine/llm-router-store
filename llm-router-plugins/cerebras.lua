@@ -13,7 +13,7 @@ plugin.manifest {
   name = "Cerebras",
   version = "3.0.0",
   api = "3.0",
-  description = "Cerebras Inference: fast chat, reasoning, tools, structured outputs, vision",
+  description = "Fast cloud model inference.",
   hosts = { "api.cerebras.ai" },
   icon = ICON,
 }

@@ -6,7 +6,7 @@ plugin.manifest {
   name = "Proxifly Proxy List",
   version = "8.0.0",
   api = "3.0",
-  description = "Free proxy list from proxifly (proxies/all/data.json; http/https/socks4/socks5)",
+  description = "Free HTTP and SOCKS proxies from proxifly.",
   hosts = { "cdn.jsdelivr.net" },
 }
 

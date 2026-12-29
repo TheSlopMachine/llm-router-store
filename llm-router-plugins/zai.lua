@@ -14,7 +14,7 @@ plugin.manifest {
   name = "Z.ai",
   version = "2.0.0",
   api = "3.0",
-  description = "(beta) Z.ai (Zhipu GLM, international platform): chat, thinking switch, tools, vision; GLM Flash models are free",
+  description = "Zhipu GLM models via API.",
   hosts = { "api.z.ai" },
   icon = ICON,
 }

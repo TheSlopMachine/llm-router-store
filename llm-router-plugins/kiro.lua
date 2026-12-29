@@ -16,7 +16,7 @@ plugin.manifest {
   name = "Kiro AI",
   version = "7.0.0",
   api = "3.0",
-  description = "AWS Kiro models via device login (OAuth2 with token refresh)",
+  description = "AWS Kiro models via device login.",
   hosts = {
     "codewhisperer.us-east-1.amazonaws.com",
     "oidc.us-east-1.amazonaws.com",

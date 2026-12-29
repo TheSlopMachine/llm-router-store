@@ -15,7 +15,7 @@ plugin.manifest {
   name = "Alibaba Model Studio",
   version = "2.0.0",
   api = "3.0",
-  description = "(beta) Alibaba Cloud Model Studio (DashScope, OpenAI-compatible mode): Qwen, DeepSeek, GLM and Kimi chat with thinking control, tools, image input, embeddings",
+  description = "Alibaba Cloud models via DashScope.",
   hosts = { "dashscope-intl.aliyuncs.com", "dashscope.aliyuncs.com" },
   icon = ICON,
 }
