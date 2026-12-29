@@ -93,6 +93,8 @@ test.case("library search ignores an empty table search", function(t)
   t:equal(#rows, 1)
   t:equal(rows[1].id, "other")
   t:contains(rows[1].name, "other")
+  t:equal(rows[1].context, "—")
+  t:equal(rows[1].modalities.type, "modalities")
   t:contains(rows[1].size, "B")
   t:equal(rows[1].state, "Idle")
 end)
@@ -105,23 +107,49 @@ test.case("library rows use a unique name when GGUF name is llama", function(t)
   local rows = view:rows("library")
 
   t:equal(rows[1].name, "tiny")
+  t:equal(rows[1].context, "2k")
+  t:equal(rows[1].modalities.input, { "text" })
+  t:equal(rows[1].modalities.output, { "text" })
   t:equal(rows[1].size, "1.0 MiB")
 end)
 
-test.case("saving the token does not keep it in view state", function(t)
+local function find_node(nodes, kind, key)
+  if type(nodes) ~= "table" then return nil end
+  for _, item in pairs(nodes) do
+    if type(item) == "table" then
+      if item.type == kind and (key == nil or item.key == key) then return item end
+      local found = find_node(item.children, kind, key)
+      if found then return found end
+    end
+  end
+  return nil
+end
+
+test.case("saving the token via the catalog settings modal does not keep it in view state", function(t)
   t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
 
   local view = t:open_view("llama-cpp", "store")
+  view:click("open_hf")
   view:set("hf_token", "hf_secret")
-  view:click("save_token")
+  view:click("Save")
 
   t:equal(view:text():find("hf_secret"), nil)
+  t:equal(find_node(view:tree(), "modal", "hf-settings"), nil)
 end)
 
-test.case("catalog search reloads Hugging Face results", function(t)
+test.case("catalog search reloads Hugging Face results with metadata", function(t)
   t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
   t.http:on("GET", HUB):reply(200, { json = {
-    { id = "org/tiny-gguf", downloads = 1500, likes = 12 },
+    {
+      id = "org/tiny-gguf", downloads = 1500, likes = 12,
+      pipeline_tag = "image-text-to-text",
+      tags = { "gguf", "image-text-to-text" },
+      gguf = {
+        architecture = "qwen4exp",
+        context_length = 262144,
+        chat_template = "<|vision_start|><tool_call><think>",
+      },
+    },
   } })
 
   local view = t:open_view("llama-cpp", "store")
@@ -130,7 +158,15 @@ test.case("catalog search reloads Hugging Face results", function(t)
 
   t:equal(#rows, 1)
   t:equal(rows[1].repo, "org/tiny-gguf")
+  t:equal(rows[1].name, "org/tiny-gguf")
+  t:equal(rows[1].context, "256k")
+  t:equal(rows[1].modalities.type, "modalities")
+  t:equal(rows[1].modalities.input, { "text", "image" })
+  t:equal(rows[1].modalities.output, { "text" })
+  t:equal(rows[1].capabilities.type, "hstack")
   t:equal(rows[1].downloads, "1,500")
+  t:equal(rows[1].actions.text, "Install")
+  t:equal(rows[1].actions.icon, "download")
   t:contains(t.http.calls[#t.http.calls].url, "search=tiny")
 end)
 
@@ -138,8 +174,11 @@ test.case("url import rejects a host outside the manifest", function(t)
   t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
 
   local view = t:open_view("llama-cpp", "store")
+  view:click("Upload")
+  view:set("upload_source", "url")
+  view:click("Next")
   view:set("url", "https://evil.example/model.gguf")
-  view:click("import_url")
+  view:click("Import")
 
   t:contains(view:text(), "URL host is not allowed.")
 end)
@@ -156,8 +195,11 @@ test.case("url import rejects a non-https URL", function(t)
   t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
 
   local view = t:open_view("llama-cpp", "store")
+  view:click("Upload")
+  view:set("upload_source", "url")
+  view:click("Next")
   view:set("url", "http://huggingface.co/model.gguf")
-  view:click("import_url")
+  view:click("Import")
 
   t:contains(view:text(), "URL must use https.")
 end)
@@ -178,7 +220,8 @@ test.case("upload tree does not include the manager token", function(t)
   t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
 
   local view = t:open_view("llama-cpp", "store")
-  view:set("tab", "Upload")
+  view:click("Upload")
+  view:click("Next")
 
   t:equal(tree_has_secret(view:tree()), false)
   t:equal(view:text():find("LLAMA_MANAGER_TOKEN"), nil)
@@ -200,18 +243,215 @@ test.case("library shows Loaded only while the server is healthy", function(t)
   t:equal(rows[1].state, "Loaded")
 end)
 
-test.case("import errors stay on the Upload tab", function(t)
+test.case("import errors stay inside the upload wizard modal", function(t)
   t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
 
   local view = t:open_view("llama-cpp", "store")
-  view:set("tab", "Upload")
+  view:click("Upload")
+  view:set("upload_source", "url")
+  view:click("Next")
   view:set("url", "http://huggingface.co/model.gguf")
-  view:click("import_url")
+  view:click("Import")
   t:contains(view:text(), "URL must use https.")
 
-  view:set("tab", "Library")
+  view:click("Back")
   t:equal(view:text():find("URL must use https."), nil)
+end)
 
-  view:set("tab", "Upload")
-  t:contains(view:text(), "URL must use https.")
+local function tree_has_tab(tree, key)
+  if type(tree) ~= "table" then return false end
+  if tree.type == "tab" and tree.key == key then return true end
+  for _, item in pairs(tree) do
+    if tree_has_tab(item, key) then return true end
+  end
+  return false
+end
+
+test.case("settings shows Runtime Library and Catalog tabs with modals", function(t)
+  t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
+  mock_library(t)
+
+  local view = t:open_view("llama-cpp", "store")
+  local tree = view:tree()
+
+  t:equal(tree_has_tab(tree, "host"), false)
+  t:equal(tree_has_tab(tree, "runtime"), true)
+  t:equal(tree_has_tab(tree, "library"), true)
+  t:equal(tree_has_tab(tree, "catalog"), true)
+  t:equal(tree_has_tab(tree, "upload"), false)
+
+  local rt_rows = view:rows("runtime")
+  t:equal(#rt_rows, 1)
+  t:equal(rt_rows[1].device, "CPU")
+  t:equal(rt_rows[1].quantization, "Q4_0")
+  t:equal(rt_rows[1].state.type, "status")
+  t:equal(rt_rows[1].state.value, "idle")
+  t:equal(rt_rows[1].actions.children[1].icon, "play_arrow")
+  t:equal(rt_rows[1].actions.children[1].filled, true)
+
+  view:click("open_runtime_settings")
+  local rt_modal = find_node(view:tree(), "modal", "runtime-settings")
+  t:truthy(rt_modal ~= nil)
+  t:equal(rt_modal.title, "Runtime settings")
+  view:close_modal()
+  t:equal(find_node(view:tree(), "modal", "runtime-settings"), nil)
+
+  view:click("open_hf")
+  local hf_modal = find_node(view:tree(), "modal", "hf-settings")
+  t:truthy(hf_modal ~= nil)
+  t:equal(hf_modal.title, "Hugging Face")
+  view:close_modal()
+  t:equal(find_node(view:tree(), "modal", "hf-settings"), nil)
+
+  view:click("Upload")
+  local modal = find_node(view:tree(), "modal", "upload")
+  t:truthy(modal ~= nil)
+  t:equal(modal.title, "Add model")
+  t:equal(modal.subtitle, "Choose source")
+  t:equal(modal.stepper.current, 1)
+  t:equal(modal.stepper.labels, { "Choose source", "Upload file" })
+  local radio = find_node(modal.children, "radio")
+  t:equal(radio.options[1].label, "Upload a file")
+  t:equal(radio.options[2].label, "Import from URL")
+  t:truthy(radio.options[1].hint ~= nil)
+  t:truthy(radio.options[2].hint ~= nil)
+
+  view:set("upload_source", "url")
+  modal = find_node(view:tree(), "modal", "upload")
+  t:equal(modal.stepper.labels, { "Choose source", "Import from URL" })
+
+  view:click("Next")
+  modal = find_node(view:tree(), "modal", "upload")
+  t:equal(modal.stepper.current, 2)
+  t:equal(modal.subtitle, "Import from URL")
+
+  view:close_modal()
+  t:equal(find_node(view:tree(), "modal", "upload"), nil)
+end)
+
+test.case("library rows use icon actions and a remove confirm", function(t)
+  t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
+  mock_library(t)
+
+  local view = t:open_view("llama-cpp", "store")
+  local rows = view:rows("library")
+  local actions = rows[1].actions
+
+  t:equal(actions.type, "hstack")
+  t:equal(#actions.children, 2)
+  t:equal(actions.children[1].tooltip, "Configure")
+  t:equal(actions.children[2].tooltip, "Remove")
+  t:equal(actions.children[2].confirm, "Remove this model from the library?")
+end)
+
+test.case("configure opens a tabbed modal and saves extended runtime options", function(t)
+  t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
+  mock_library(t)
+  mock_library(t)
+  t.http:on("PUT", MANAGER .. "/models/tiny/runtime"):reply(200, { json = { ok = true } })
+  mock_library(t)
+
+  local view = t:open_view("llama-cpp", "store")
+  local rows = view:rows("runtime")
+  view:click(rows[1].actions.children[2].on_click)
+
+  local modal = find_node(view:tree(), "modal", "configure")
+  t:truthy(modal ~= nil)
+  t:equal(modal.title, "tiny")
+  t:contains(view:text(), "Context size")
+  local tabs = find_node(modal.children, "tabs", "cfg-tabs")
+  t:truthy(tabs ~= nil)
+  t:equal(#tabs.children, 5)
+
+  view:set("reasoning", "on")
+  view:set("cache_k", "q8_0")
+  view:set("mlock", true)
+  view:set("temperature", 0.5)
+  view:set("rope_scaling", "linear")
+  view:click("Save")
+
+  local call = t.http.calls[#t.http.calls]
+  t:equal(call.method, "PUT")
+  t:equal(call.json.reasoning, "on")
+  t:equal(call.json.cache_k, "q8_0")
+  t:equal(call.json.mlock, true)
+  t:equal(call.json.temperature, 0.5)
+  t:equal(call.json.rope_scaling, "linear")
+  t:equal(find_node(view:tree(), "modal", "configure"), nil)
+end)
+
+test.case("configure keeps validation errors inside the modal and resets defaults", function(t)
+  t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
+  mock_library(t)
+  mock_library(t)
+
+  local view = t:open_view("llama-cpp", "store")
+  local rows = view:rows("runtime")
+  view:click(rows[1].actions.children[2].on_click)
+
+  view:set("batch", 128)
+  view:set("ubatch", 256)
+  view:click("Save")
+  local modal = find_node(view:tree(), "modal", "configure")
+  t:truthy(modal ~= nil)
+  t:contains(view:text(), "Micro-batch size is out of range.")
+
+  view:click("Reset defaults")
+  modal = find_node(view:tree(), "modal", "configure")
+  t:truthy(modal ~= nil)
+  t:equal(view:text():find("Micro-batch size is out of range."), nil)
+
+  view:close_modal()
+  t:equal(find_node(view:tree(), "modal", "configure"), nil)
+end)
+
+test.case("install wizard groups sharded files and downloads one selected mmproj", function(t)
+  local sha = string.rep("a", 40)
+  t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
+  t.http:on("GET", HUB):reply(200, { json = {
+    { id = "org/tiny-gguf", downloads = 1500, likes = 12, pipeline_tag = "image-text-to-text" },
+  } })
+  t.http:on("GET", HUB .. "/org/tiny-gguf"):reply(200, { json = { sha = sha, gated = false } })
+  t.http:on("GET", HUB .. "/org/tiny-gguf/tree/" .. sha):reply(200, { json = {
+    { type = "file", path = "BF16/tiny-BF16-00001-of-00002.gguf", size = 1000, lfs = { oid = "h1" } },
+    { type = "file", path = "BF16/tiny-BF16-00002-of-00002.gguf", size = 2000, lfs = { oid = "h2" } },
+    { type = "file", path = "parts-0001.gguf", size = 300, lfs = { oid = "p1" } },
+    { type = "file", path = "parts-0002.gguf", size = 400, lfs = { oid = "p2" } },
+    { type = "file", path = "mmproj-F16.gguf", size = 100, lfs = { oid = "m1" } },
+    { type = "file", path = "mmproj-BF16.gguf", size = 120, lfs = { oid = "m2" } },
+    { type = "file", path = "MTP/dflash-tiny-Q4_K_M.gguf", size = 50, lfs = { oid = "a1" } },
+  } })
+  t.http:on("POST", MANAGER .. "/downloads"):reply(200, { json = { id = "job-1" } })
+
+  local view = t:open_view("llama-cpp", "store")
+  local rows = view:rows("catalog")
+  view:click(rows[1].actions.on_click)
+  local modal = find_node(view:tree(), "modal", "install")
+  t:truthy(modal ~= nil)
+  t:equal(modal.title, "org/tiny-gguf")
+  t:equal(modal.stepper.current, 1)
+  local radio = find_node(modal.children, "radio")
+  -- 2 grouped variants (parts + BF16); mmproj and MTP/dflash are excluded.
+  t:equal(#radio.options, 2)
+  t:equal(radio.options[1].label, "parts")
+  t:contains(radio.options[1].hint, "2 parts")
+  t:equal(radio.options[2].label, "BF16")
+  t:contains(radio.options[2].hint, "2 parts")
+
+  view:set("install_variant", radio.options[2].value)
+  view:click("Next")
+  modal = find_node(view:tree(), "modal", "install")
+  t:equal(modal.stepper.current, 2)
+  local grid = find_node(modal.children, "grid")
+  t:equal(grid.children[1].value, "BF16")
+  t:equal(grid.children[2].value, "3")
+  t:equal(grid.children[3].value, "3.0 KiB")
+
+  view:click("Install")
+  local body = t.http.calls[#t.http.calls].json
+  t:equal(#body.files, 3)
+  t:equal(body.files[1].path, "BF16/tiny-BF16-00001-of-00002.gguf")
+  t:equal(body.files[2].path, "BF16/tiny-BF16-00002-of-00002.gguf")
+  t:equal(body.files[3].path, "mmproj-F16.gguf")
+  t:equal(find_node(view:tree(), "modal", "install"), nil)
 end)
