@@ -29,7 +29,7 @@ plugin.manifest {
   hosts = HOSTS,
   docker = {
     images = {
-      manager = "llama-cpp-manager:dev",
+      manager = "ghcr.io/theslopmachine/llama-cpp-manager:v1.0.0@sha256:e1dc2e4655a1b395389b0cf91c45e7ab2276bb384e8972c919d371f32db15de0",
       server = "ghcr.io/ggml-org/llama.cpp@sha256:f4f011fbe563d864a1cac994d9f12962c58ce6b2cc62eaf75da758a85e2fb6b2",
       server_cuda = "ghcr.io/ggml-org/llama.cpp@sha256:10d74142ccd8580406e68b1da47d449abec619627e80fb1cce10fc75734fdc3a",
     },
