@@ -170,17 +170,39 @@ test.case("catalog search reloads Hugging Face results with metadata", function(
   t:contains(t.http.calls[#t.http.calls].url, "search=tiny")
 end)
 
-test.case("url import rejects a host outside the manifest", function(t)
+test.case("url import accepts arbitrary public hosts and rejects local or private ones", function(t)
   t.http:on("GET", MANAGER .. "/disk"):reply(200, { json = { used_bytes = 0, free_bytes = 1024 } })
+  t.http:on("POST", MANAGER .. "/downloads"):reply(202, { json = { id = "dl-public" } })
 
   local view = t:open_view("llama-cpp", "store")
   view:click("Upload")
   view:set("upload_source", "url")
   view:click("Next")
-  view:set("url", "https://evil.example/model.gguf")
-  view:click("Import")
 
-  t:contains(view:text(), "URL host is not allowed.")
+  local blocked = {
+    "https://localhost/model.gguf",
+    "https://app.localhost/model.gguf",
+    "https://nas.local/model.gguf",
+    "https://svc.internal/model.gguf",
+    "https://router.lan/model.gguf",
+    "https://box.home.arpa/model.gguf",
+    "https://127.0.0.1/model.gguf",
+    "https://10.0.0.1/model.gguf",
+    "https://192.168.1.1/model.gguf",
+    "https://198.18.0.10/model.gguf",
+  }
+  for _, bad_url in ipairs(blocked) do
+    view:set("url", bad_url)
+    view:click("Import")
+    t:contains(view:text(), "URL host is not allowed.", bad_url)
+  end
+  t:equal(#t.http.calls, 1)
+
+  view:set("url", "https://models.example.com/custom.gguf")
+  view:click("Import")
+  local call = t.http.calls[#t.http.calls]
+  t:equal(call.method, "POST")
+  t:equal(call.json.url, "https://models.example.com/custom.gguf")
 end)
 
 test.case("manager requests send the bearer token", function(t)

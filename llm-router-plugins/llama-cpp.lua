@@ -18,10 +18,7 @@ local COMMIT_PATTERN = regex.compile("^[0-9a-fA-F]{40}$")
 local HOST_PATTERN = regex.compile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
 local JOB_ID_PATTERN = regex.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
-local HOSTS = {
-  "huggingface.co", "*.huggingface.co", "hf.co", "*.hf.co",
-  "s3.us-east-1.amazonaws.com", "s3.eu-west-3.amazonaws.com",
-}
+local HOSTS = { "*" }
 
 plugin.manifest {
   id = "theslopmachine/llama-cpp",
@@ -35,7 +32,7 @@ plugin.manifest {
   hosts = HOSTS,
   docker = {
     images = {
-      manager = "ghcr.io/theslopmachine/llama-cpp-manager:v1.0.1@sha256:aa84c121859707671a2fd589e5463d84b17526d178d7ebebb799ad8606a7918b",
+      manager = "ghcr.io/theslopmachine/llama-cpp-manager:v1.0.2@sha256:ef89f73749c3ed14a0548ff25d9cc5d862a3635c8d6a94318cea03ee3571ee12",
       server = "ghcr.io/ggml-org/llama.cpp@sha256:f4f011fbe563d864a1cac994d9f12962c58ce6b2cc62eaf75da758a85e2fb6b2",
       server_cuda = "ghcr.io/ggml-org/llama.cpp@sha256:10d74142ccd8580406e68b1da47d449abec619627e80fb1cce10fc75734fdc3a",
     },
@@ -80,10 +77,10 @@ plugin.locales {
     ["llama.upload.source.file"] = "Upload a file",
     ["llama.upload.source.file.hint"] = "Choose one or more .gguf files from your computer.",
     ["llama.upload.source.url"] = "Import from URL",
-    ["llama.upload.source.url.hint"] = "Download a .gguf file over HTTPS from an allowed host.",
+    ["llama.upload.source.url.hint"] = "Download a .gguf file over HTTPS from any public host.",
     ["llama.upload.drop"] = "Drop .gguf files here or click to browse",
     ["llama.upload.file.hint"] = "Up to 128 GiB per file.",
-    ["llama.upload.url.hint"] = "Must use HTTPS from Hugging Face or an allowed S3 host.",
+    ["llama.upload.url.hint"] = "Must use HTTPS from any public host. Localhost and private networks are blocked.",
     ["llama.status.uploaded"] = "Model uploaded",
     ["llama.cancel"] = "Cancel",
     ["llama.next"] = "Next",
@@ -259,10 +256,10 @@ plugin.locales {
     ["llama.upload.source.file"] = "Загрузить файл",
     ["llama.upload.source.file.hint"] = "Выберите один или несколько файлов .gguf с компьютера.",
     ["llama.upload.source.url"] = "Импортировать по URL",
-    ["llama.upload.source.url.hint"] = "Скачать файл .gguf по HTTPS с разрешённого хоста.",
+    ["llama.upload.source.url.hint"] = "Скачать файл .gguf по HTTPS с любого публичного хоста.",
     ["llama.upload.drop"] = "Перетащите файлы .gguf сюда или нажмите для выбора",
     ["llama.upload.file.hint"] = "До 128 GiB на файл.",
-    ["llama.upload.url.hint"] = "Только HTTPS с Hugging Face или разрешённого хоста S3.",
+    ["llama.upload.url.hint"] = "Только HTTPS с любого публичного хоста. Localhost и приватные сети заблокированы.",
     ["llama.status.uploaded"] = "Модель загружена",
     ["llama.cancel"] = "Отмена",
     ["llama.next"] = "Далее",
@@ -568,19 +565,34 @@ local function model_label(model)
   return name .. " (" .. id .. ")"
 end
 
+local function is_private_ipv4(host)
+  local a, b, c, d = string.match(host, "^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+  if not a then return false end
+  a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+  if a > 255 or b > 255 or c > 255 or d > 255 then return true end
+  if a == 0 or a == 10 or a == 127 or a >= 224 then return true end
+  if a == 100 and b >= 64 and b <= 127 then return true end
+  if a == 169 and b == 254 then return true end
+  if a == 172 and b >= 16 and b <= 31 then return true end
+  if a == 192 and (b == 0 and c == 0 or b == 0 and c == 2 or b == 168) then return true end
+  if a == 198 and (b == 18 or b == 19 or b == 51 and c == 100) then return true end
+  if a == 203 and b == 0 and c == 113 then return true end
+  return false
+end
+
+local function is_local_hostname(host)
+  if host == "localhost" then return true end
+  for _, suffix in ipairs({ ".localhost", ".local", ".internal", ".lan", ".home.arpa" }) do
+    if text.ends_with(host, suffix) then return true end
+  end
+  return false
+end
+
 local function host_allowed(host)
   host = string.lower(host or "")
   if not HOST_PATTERN:test(host) then return false end
-  for _, pattern in ipairs(HOSTS) do
-    if pattern == host then return true end
-    if text.starts_with(pattern, "*.") then
-      local suffix = string.sub(pattern, 2)
-      if text.ends_with(host, suffix) and host ~= string.sub(pattern, 3) then
-        return true
-      end
-    end
-  end
-  return false
+  if is_local_hostname(host) or is_private_ipv4(host) then return false end
+  return true
 end
 
 local function url_host(raw)
@@ -665,7 +677,11 @@ local function manager(ctx)
     image = "manager",
     ports = { MANAGER_PORT },
     volumes = { models = "/models" },
-    environment = { LLAMA_MANAGER_TOKEN = manager_token(ctx) },
+    environment = {
+      LLAMA_MANAGER_TOKEN = manager_token(ctx),
+      LLAMA_MANAGER_USE_PROXY = "1",
+      LLAMA_MANAGER_ALLOW_ANY_HOST = "1",
+    },
     restart = "on_failure",
     health = { command = { "llama-cpp-manager", "health" }, interval = "5s", timeout = "3s", retries = 6 },
   })
