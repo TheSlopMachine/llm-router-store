@@ -19,7 +19,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/gemini-web",
   name = "Gemini Web",
-  version = "2.2.0",
+  version = "2.2.1",
   api = "3.0",
   description = "Gemini models via web chat.",
   license = "MIT",
@@ -44,9 +44,9 @@ plugin.manifest {
   },
   docker = {
     images = {
-      egress = "ghcr.io/theslopmachine/gemini-web-egress:v1.0.4@sha256:921ee71a3053cd78c6f406a271503c0ede93976dde774f56dec44076e3a37e14",
+      egress = "ghcr.io/theslopmachine/gemini-web-egress:v1.0.5@sha256:e222e6176227ab28bb4e33d1b65408937bf341e1fef193c6cf544ac6c7905699",
     },
-    limits = { memory = "1536MiB", cpu = 1, pids = 2048, containers = 1 },
+    limits = { memory = "1536MiB", cpu = 2, pids = 2048, containers = 1 },
   },
   libraries = {
     ["theslopmachine/prompt-tools"] = "^1.0",
@@ -955,35 +955,38 @@ local sign_in_view = ui.view("sign_in", {
   end,
 
   actions = {
-    sign_in = function(view, ctx)
-      local state = view.state
-      state.problem, state.detail = nil, nil
-      local raw_header = state.cookie_header
-      state.cookie_header = nil
-      local account, parse_error = parse_cookie_header(raw_header)
-      if account == nil then
-        state.problem = contains(parse_error or "", "line") and "gemini.error.invalid_cookie" or "gemini.error.missing_psid"
-        state.detail = parse_error
-        return
-      end
-      local label = trim(state.account_label)
-      if label ~= "" then account.account_label = label end
-
-      local verified, issue = verify_session(ctx, nil, account, true, false)
-      if verified == nil then
-        ctx.log:warn("account sign-in fails", { reason = issue.kind, detail = issue.message })
-        state.problem = FAILURE_KEYS[issue.kind] or "gemini.error.unavailable"
-        state.detail = issue.message
-        return
-      end
-      for _, cookie in ipairs(verified.cookies or {}) do
-        if cookie.name == "__Secure-1PSIDTS" and type(cookie.value) == "string" and cookie.value ~= "" then
-          account.psidts = cookie.value
+    sign_in = {
+      timeout = "3m",
+      run = function(view, ctx)
+        local state = view.state
+        state.problem, state.detail = nil, nil
+        local raw_header = state.cookie_header
+        state.cookie_header = nil
+        local account, parse_error = parse_cookie_header(raw_header)
+        if account == nil then
+          state.problem = contains(parse_error or "", "line") and "gemini.error.invalid_cookie" or "gemini.error.missing_psid"
+          state.detail = parse_error
+          return
         end
-      end
-      ctx.log:info("account signed in", {})
-      view:save_credential(account, { label = account_label(account) })
-    end,
+        local label = trim(state.account_label)
+        if label ~= "" then account.account_label = label end
+
+        local verified, issue = verify_session(ctx, nil, account, true, false)
+        if verified == nil then
+          ctx.log:warn("account sign-in fails", { reason = issue.kind, detail = issue.message })
+          state.problem = FAILURE_KEYS[issue.kind] or "gemini.error.unavailable"
+          state.detail = issue.message
+          return
+        end
+        for _, cookie in ipairs(verified.cookies or {}) do
+          if cookie.name == "__Secure-1PSIDTS" and type(cookie.value) == "string" and cookie.value ~= "" then
+            account.psidts = cookie.value
+          end
+        end
+        ctx.log:info("account signed in", {})
+        view:save_credential(account, { label = account_label(account) })
+      end,
+    },
   },
 })
 
