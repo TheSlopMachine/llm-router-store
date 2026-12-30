@@ -24,6 +24,7 @@ local ui = require("ui")
 local errors = require("errors")
 local json = require("json")
 local crypto = require("crypto")
+local encoding = require("encoding")
 local time = require("time")
 local jwt = require("jwt")
 local prompt_tools = require("theslopmachine/prompt-tools")
@@ -41,8 +42,7 @@ plugin.manifest {
     ["theslopmachine/prompt-tools"] = "^1.0",
   },
   hosts = {
-    "chat.qwen.ai", "auth.qwen.ai", "assets.alicdn.com", "g.alicdn.com", "at.alicdn.com", "img.alicdn.com",
-    "o.alicdn.com", "d.alicdn.com", "alidt.alicdn.com", "sg-wum.alibaba.com", "fourier.alibaba.com",
+    "chat.qwen.ai", "auth.qwen.ai", "*.alicdn.com", "sg-wum.alibaba.com", "fourier.alibaba.com",
     "fourier.taobao.com", "aplus.qwen.ai", "ss.qwen.ai", "dw-data-channel-sg.ucweb.com", "ynuf.aliapp.org",
     "cf.aliyun.com", "acjs.aliyun.com", "gm.mmstat.com", "*.tdum.alibaba.com",
   },
@@ -577,6 +577,39 @@ local function delete_chat(ctx, account, token, chat_id)
   end
 end
 
+local function utf8_safe(value)
+  if type(value) ~= "string" or value == "" then return "" end
+  if encoding.utf8.valid(value) then return value end
+  return encoding.utf8.sanitize(value)
+end
+
+-- Qwen thinking_summary frames carry the full summary text so far. If upstream
+-- revises earlier text, advancing only to a UTF-8 leading byte avoids slicing
+-- mid-rune and sending invalid UTF-8 to reply:reasoning.
+local function summary_delta(previous, current)
+  if type(previous) ~= "string" or previous == "" then
+    return utf8_safe(current) .. "\n"
+  end
+  if #current <= #previous then
+    return ""
+  end
+  if string.sub(current, 1, #previous) == previous then
+    return utf8_safe(string.sub(current, #previous + 1))
+  end
+  local index = #previous + 1
+  while index <= #current do
+    local byte = string.byte(current, index)
+    if byte < 128 or byte >= 192 then
+      break
+    end
+    index = index + 1
+  end
+  if index > #current then
+    return ""
+  end
+  return utf8_safe(string.sub(current, index))
+end
+
 -- thinking_summary frames repeat the whole summary so far: titles and
 -- thoughts are arrays that grow. Only the new text goes out.
 local function emit_summary(state, extra, sink)
@@ -586,15 +619,59 @@ local function emit_summary(state, extra, sink)
     local title = titles[i]
     if type(title) == "string" and state.titles[i] == nil then
       state.titles[i] = true
-      sink("reasoning", (i > 1 and "\n" or "") .. title .. "\n")
+      sink("reasoning", (i > 1 and "\n" or "") .. utf8_safe(title) .. "\n")
     end
     local thought = thoughts[i]
-    local sent = state.thoughts[i] or 0
-    if type(thought) == "string" and #thought > sent then
-      state.thoughts[i] = #thought
-      sink("reasoning", string.sub(thought, sent + 1) .. (sent == 0 and "\n" or ""))
+    if type(thought) == "string" then
+      local previous = state.thoughts[i]
+      if type(previous) ~= "string" then previous = "" end
+      local delta = summary_delta(previous, thought)
+      if #thought > #previous then state.thoughts[i] = thought end
+      if delta ~= "" then sink("reasoning", delta) end
     end
   end
+end
+
+local NATIVE_TOOL_ERROR_PREFIX = "Tool "
+local MAX_NATIVE_TOOL_ERROR_BYTES = 128
+
+-- Holds only an opening "Tool ..." line (up to 128 bytes) when tools are
+-- active, so chat.qwen.ai's server-side "Tool <name> does not exists." reply
+-- does not slip through as a normal answer.
+local function emit_answer_text(state, text, sink)
+  if text == "" then return end
+  if not state.check_native_tool_error or state.answer_flushed then
+    sink("content", text)
+    return
+  end
+  local candidate = (state.answer_hold or "") .. text
+  local prefix_len = math.min(#candidate, #NATIVE_TOOL_ERROR_PREFIX)
+  local could_match = #candidate <= MAX_NATIVE_TOOL_ERROR_BYTES
+    and not contains(candidate, "\n")
+    and string.sub(candidate, 1, prefix_len) == string.sub(NATIVE_TOOL_ERROR_PREFIX, 1, prefix_len)
+  if could_match then
+    state.answer_hold = candidate
+    return
+  end
+  state.answer_hold = ""
+  state.answer_flushed = true
+  sink("content", candidate)
+end
+
+local function finish_answer(state, sink)
+  local held = state.answer_hold or ""
+  if not state.answer_flushed and held ~= "" then
+    local trimmed = trim(held)
+    if state.usage == nil and string.match(trimmed, "^Tool .+ does not exists%.$") then
+      state.issue = problem("server", "Qwen rejected a native tool call: " .. trimmed)
+      return true
+    end
+    state.answer_hold = ""
+    state.answer_flushed = true
+    sink("content", held)
+  end
+  state.finished = true
+  return true
 end
 
 -- One stream can carry two generations (two response.created frames). The
@@ -631,15 +708,14 @@ local function handle_line(state, line, sink)
       state.issue = problem("model_limit", text ~= "" and text or "Qwen reached the limit of this model")
       return true
     end
-    if type(delta.content) == "string" and delta.content ~= "" then sink("content", delta.content) end
+    if type(delta.content) == "string" and delta.content ~= "" then emit_answer_text(state, utf8_safe(delta.content), sink) end
     if delta.status == "finished" then
-      state.finished = true
-      return true
+      return finish_answer(state, sink)
     end
   elseif phase == "thinking_summary" then
     emit_summary(state, delta.extra, sink)
   elseif phase == "think" then
-    if type(delta.content) == "string" and delta.content ~= "" then sink("reasoning", delta.content) end
+    if type(delta.content) == "string" and delta.content ~= "" then sink("reasoning", utf8_safe(delta.content)) end
   end
   return false
 end
@@ -660,7 +736,14 @@ local function run_completion(ctx, credential_id, account, token, model, search,
     end
     chat_id = created_id
   end
-  local state = { titles = {}, thoughts = {}, plain = {} }
+  local state = {
+    titles = {},
+    thoughts = {},
+    plain = {},
+    check_native_tool_error = tool_context ~= nil and tool_context.mode ~= "none",
+    answer_hold = "",
+    answer_flushed = false,
+  }
   local head_issue = nil
   local response, transport_issue = container_post(ctx,
     egress_payload(account, token, "POST", "/api/v2/chat/completions?chat_id=" .. chat_id,

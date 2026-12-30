@@ -191,3 +191,84 @@ test.case("tool_choice=required retries once when first response is malformed", 
   t:equal(choice.message.tool_calls[1]["function"].arguments, '{"city":"Berlin"}')
   t.http:expect_done()
 end)
+
+test.case("revised thinking_summary with multi-byte UTF-8 and invalid bytes stay valid UTF-8", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("POST", AUTH):reply(200, { json = {
+    data = { access_token = TOKEN, refresh_token = "refresh-000000000000" },
+  } })
+  local em_dash = string.char(0xe2, 0x80, 0x94)
+  local replacement = string.char(0xef, 0xbf, 0xbd)
+  t.http:on("POST", EGRESS)
+    :reply(200, { json = { data = { memory = { enable_memory = false, enable_history_memory = false } } } })
+    :reply(200, { json = { success = true, data = { id = "chat-1" } } })
+    :reply(200, {
+      headers = { ["content-type"] = "text/event-stream" },
+      body = 'data: {"response_id":"r1","choices":[{"delta":{"phase":"thinking_summary","extra":{"summary_title":{"content":["Step 1"]},"summary_thought":{"content":["abc"]}}}}]}\n\n'
+        .. 'data: {"response_id":"r1","choices":[{"delta":{"phase":"thinking_summary","extra":{"summary_title":{"content":["Step 1"]},"summary_thought":{"content":["ab' .. em_dash .. 'def"]}}}}]}\n\n'
+        .. 'data: {"response_id":"r1","choices":[{"delta":{"phase":"think","content":"ok' .. string.char(0xff) .. '!"}}]}\n\n'
+        .. 'data: {"response_id":"r1","choices":[{"delta":{"phase":"answer","content":"done","status":"finished"}}]}\n\n',
+    })
+    :reply(202, { json = {} })
+
+  local result = t:chat("qwen-web", {
+    model = "qwen3.7-plus",
+    stream = true,
+    messages = { { role = "user", content = "hi" } },
+  })
+
+  local choice = result.choices[1]
+  t:equal(choice.message.content, "done")
+  t:contains(choice.message.reasoning_content, "Step 1")
+  t:contains(choice.message.reasoning_content, "def")
+  t:contains(choice.message.reasoning_content, "ok" .. replacement .. "!")
+  t.http:expect_done()
+end)
+
+test.case("native tool rejection without usage returns upstream error", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("POST", AUTH):reply(200, { json = {
+    data = { access_token = TOKEN, refresh_token = "refresh-000000000000" },
+  } })
+  t.http:on("POST", EGRESS)
+    :reply(200, { json = { data = { memory = { enable_memory = false, enable_history_memory = false } } } })
+    :reply(200, { json = { success = true, data = { id = "chat-1" } } })
+    :reply(200, { events = qwen_stream_events({ "Tool ", "Bash ", "does not exists." }) })
+    :reply(202, { json = {} })
+
+  local failure = t:raises("upstream_error", function()
+    t:chat("qwen-web", {
+      model = "qwen3.7-plus",
+      stream = true,
+      tools = TOOLS,
+      tool_choice = "auto",
+      messages = { { role = "user", content = "hi" } },
+    })
+  end)
+
+  t:contains(failure.message, "Tool Bash does not exists.")
+  t.http:expect_done()
+end)
+
+test.case("normal answer starting with Tool flushes intact", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("POST", AUTH):reply(200, { json = {
+    data = { access_token = TOKEN, refresh_token = "refresh-000000000000" },
+  } })
+  t.http:on("POST", EGRESS)
+    :reply(200, { json = { data = { memory = { enable_memory = false, enable_history_memory = false } } } })
+    :reply(200, { json = { success = true, data = { id = "chat-1" } } })
+    :reply(200, { events = qwen_stream_events({ "Tool ", "ready." }) })
+    :reply(202, { json = {} })
+
+  local result = t:chat("qwen-web", {
+    model = "qwen3.7-plus",
+    stream = true,
+    tools = TOOLS,
+    tool_choice = "auto",
+    messages = { { role = "user", content = "hi" } },
+  })
+
+  t:equal(result.choices[1].message.content, "Tool ready.")
+  t.http:expect_done()
+end)

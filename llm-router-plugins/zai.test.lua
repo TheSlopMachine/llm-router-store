@@ -85,15 +85,17 @@ test.case("free models join the listing after a probe", function(t)
     :reply(business(400, "1211", "Unknown Model"))
     :reply(business(400, "1214", "empty prompt"))
 
-  local names, prices = {}, {}
+  local names, prices, outputs = {}, {}, {}
   for _, card in ipairs(t:models("zai")) do
     names[#names + 1] = card.name
     prices[card.name] = card.pricing
+    outputs[card.name] = card.max_tokens
     t:equal(card.output_modalities, { "text" })
   end
 
   t:equal(names, { "glm-4.6", "glm-4.6v-flash", "glm-4.7-flash" })
   t:equal(prices["glm-4.7-flash"].input, 0)
+  t:equal(outputs["glm-4.6v-flash"], 32768)
 end)
 
 test.case("a model test tells a missing model", function(t)

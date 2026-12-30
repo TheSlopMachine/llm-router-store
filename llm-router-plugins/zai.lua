@@ -162,7 +162,7 @@ local SPECS = {
   ["glm-4.5-flash"] = { context = 128000, output = 98304 },
   ["glm-4.5"] = { context = 128000, output = 98304 },
   ["glm-4.5-air"] = { context = 128000, output = 98304 },
-  ["glm-4.6v-flash"] = { context = 128000, vision = true },
+  ["glm-4.6v-flash"] = { context = 128000, output = 32768, vision = true },
   ["glm-5.3-flash"] = { vision = true },
   ["glm-5.3-flashx"] = { vision = true },
   ["glm-5.3-flashx-legal"] = { vision = true },

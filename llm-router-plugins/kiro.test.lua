@@ -230,3 +230,36 @@ test.case("the token form needs one token", function(t)
   view:click("save")
   t:equal(view.saved_credential.refresh_token, NEW_REFRESH)
 end)
+
+test.case("tool result images forward on userInputMessage.images", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  local function frame(kind, payload)
+    return aws.event_stream.encode {
+      headers = { [":message-type"] = "event", [":event-type"] = kind }, payload = json.encode(payload),
+    }
+  end
+  t.http:on("POST", GENERATE):reply(200, {
+    headers = { ["content-type"] = "application/vnd.amazon.eventstream" },
+    body = frame("assistantResponseEvent", { content = "red square" })
+      .. frame("metadataEvent", { stopReason = "END_TURN" }),
+  })
+
+  local result = t:chat("kiro", {
+    model = "claude-sonnet-4.5",
+    messages = {
+      { role = "user", content = "read blind.png" },
+      { role = "assistant", content = "", tool_calls = { { id = "call_1", type = "function", ["function"] = { name = "read_file", arguments = '{"path":"/work/blind.png"}' } } } },
+      { role = "tool", tool_call_id = "call_1", content = {
+        { type = "image_url", image_url = { url = "data:image/png;base64,iVBORw0KGgo=" } },
+      } },
+    },
+  })
+
+  t:equal(result.choices[1].message.content, "red square")
+  local current = t.http.calls[1].json.conversationState.currentMessage.userInputMessage
+  t:equal(current.images[1].format, "png")
+  t:equal(current.images[1].source.bytes, "iVBORw0KGgo=")
+  t:equal(current.userInputMessageContext.toolResults[1].toolUseId, "call_1")
+  t:contains(current.userInputMessageContext.toolResults[1].content[1].text, "attached")
+  t.http:expect_done()
+end)

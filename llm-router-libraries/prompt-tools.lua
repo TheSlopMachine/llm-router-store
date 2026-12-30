@@ -190,6 +190,7 @@ local function tool_instructions_block(tool_context, options)
   else
     lines[#lines + 1] = '5. You may include multiple calls in "tool_calls" when helpful.'
   end
+  lines[#lines + 1] = "6. Do not invoke built-in or native tools or emit XML <tool_call> tags; express tool calls only in the JSON object above."
   return table.concat(lines, "\n")
 end
 

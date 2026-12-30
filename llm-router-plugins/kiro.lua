@@ -439,8 +439,8 @@ end
 local IMAGE_FORMATS =
   { ["image/png"] = "png", ["image/jpeg"] = "jpeg", ["image/jpg"] = "jpeg", ["image/gif"] = "gif", ["image/webp"] = "webp" }
 
--- Image parts of a user message as Kiro images. Kiro takes inline base64
--- only, so remote URLs are refused instead of being dropped silently.
+-- Image parts of a user or tool message as Kiro images. Kiro takes inline
+-- base64 only, so remote URLs are refused instead of being dropped silently.
 local function message_images(message)
   local images = {}
   for _, part in ipairs(type(message.content) == "table" and message.content or {}) do
@@ -524,7 +524,7 @@ local function convert_messages(messages, tools, model)
     end
     local message = { content = content, modelId = model }
     if message.content == "" then
-      message.content = (#user_images > 0) and "(image attached)" or "continue"
+      message.content = (#user_images > 0) and "See the image(s) attached from the tool result." or "continue"
     end
     if #user_images > 0 then
       message.images = user_images
@@ -574,8 +574,17 @@ local function convert_messages(messages, tools, model)
         current_role = nil
       end
     elseif message.role == "tool" then
+      local images = message_images(message)
+      for _, image in ipairs(images) do
+        user_images[#user_images + 1] = image
+      end
+      local text = message_text(message)
+      if #images > 0 then
+        local note = "Image returned by tool call (attached to this message)."
+        text = text ~= "" and (text .. "\n" .. note) or note
+      end
       tool_results[#tool_results + 1] =
-        { toolUseId = message.tool_call_id or "", status = "success", content = { { text = message_text(message) } } }
+        { toolUseId = message.tool_call_id or "", status = "success", content = { { text = text } } }
     else
       local text = trim(message_text(message))
       if text ~= "" then
