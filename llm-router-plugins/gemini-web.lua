@@ -19,7 +19,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/gemini-web",
   name = "Gemini Web",
-  version = "2.1.0",
+  version = "2.2.0",
   api = "3.0",
   description = "Gemini models via web chat.",
   license = "MIT",
@@ -44,7 +44,7 @@ plugin.manifest {
   },
   docker = {
     images = {
-      egress = "ghcr.io/theslopmachine/gemini-web-egress:v1.0.3@sha256:1cc19412cfeceebe9db899f37e3277a904e777a8405ad1b3b788b400713b4ed9",
+      egress = "ghcr.io/theslopmachine/gemini-web-egress:v1.0.4@sha256:921ee71a3053cd78c6f406a271503c0ede93976dde774f56dec44076e3a37e14",
     },
     limits = { memory = "1536MiB", cpu = 1, pids = 2048, containers = 1 },
   },
@@ -59,19 +59,15 @@ plugin.locales {
     ["gemini.sign_in.subtitle"] = "Sign in at gemini.google.com and copy your session cookies.",
     ["gemini.sign_in.open"] = "Open Gemini",
     ["gemini.sign_in.submit"] = "Sign in",
-    ["gemini.mode.cookies"] = "Cookies",
-    ["gemini.mode.header"] = "Cookie header",
-    ["gemini.hint.cookies"] = "In DevTools, open Application, then Cookies, then https://gemini.google.com.",
-    ["gemini.hint.header"] = "In DevTools, open Network, click a batchexecute request, and copy the cookie header.",
+    ["gemini.hint.header"] = "In DevTools, open Network, click a batchexecute request, and paste its cookie header or Copy as cURL.",
     ["gemini.field.label"] = "Label (optional)",
-    ["gemini.field.psid"] = "__Secure-1PSID",
-    ["gemini.field.psidts"] = "__Secure-1PSIDTS",
-    ["gemini.field.cookie_header"] = "Cookie header",
+    ["gemini.field.cookie_header"] = "Cookie header or cURL",
     ["gemini.meter.daily_model"] = "Daily model limit",
-    ["gemini.error.missing_psid"] = "Enter the __Secure-1PSID cookie.",
+    ["gemini.error.missing_psid"] = "Paste a cookie header or cURL command containing __Secure-1PSID.",
     ["gemini.error.invalid_cookie"] = "Cookie values cannot contain line breaks.",
     ["gemini.error.auth"] = "Gemini rejected these cookies. Copy fresh cookies and try again.",
     ["gemini.error.blocked"] = "Gemini blocked this request from the current network. Try again later.",
+    ["gemini.error.timeout"] = "Gemini took too long to load. Try again.",
     ["gemini.error.unavailable"] = "Gemini did not answer. Try again.",
   },
   ru = {
@@ -79,19 +75,15 @@ plugin.locales {
     ["gemini.sign_in.subtitle"] = "Войдите на gemini.google.com и скопируйте cookie сессии.",
     ["gemini.sign_in.open"] = "Открыть Gemini",
     ["gemini.sign_in.submit"] = "Войти",
-    ["gemini.mode.cookies"] = "Cookie",
-    ["gemini.mode.header"] = "Заголовок Cookie",
-    ["gemini.hint.cookies"] = "В DevTools откройте Application, затем Cookies, затем https://gemini.google.com.",
-    ["gemini.hint.header"] = "В DevTools откройте Network, выберите запрос batchexecute и скопируйте заголовок cookie.",
+    ["gemini.hint.header"] = "В DevTools откройте Network, выберите запрос batchexecute и вставьте заголовок cookie или Copy as cURL.",
     ["gemini.field.label"] = "Название (необязательно)",
-    ["gemini.field.psid"] = "__Secure-1PSID",
-    ["gemini.field.psidts"] = "__Secure-1PSIDTS",
-    ["gemini.field.cookie_header"] = "Заголовок Cookie",
+    ["gemini.field.cookie_header"] = "Заголовок Cookie или cURL",
     ["gemini.meter.daily_model"] = "Дневной лимит модели",
-    ["gemini.error.missing_psid"] = "Введите cookie __Secure-1PSID.",
+    ["gemini.error.missing_psid"] = "Вставьте заголовок cookie или команду cURL с __Secure-1PSID.",
     ["gemini.error.invalid_cookie"] = "Значения cookie не должны содержать перенос строки.",
     ["gemini.error.auth"] = "Gemini отклонил эти cookie. Скопируйте свежие cookie и повторите попытку.",
     ["gemini.error.blocked"] = "Gemini заблокировал запрос из этой сети. Повторите позже.",
+    ["gemini.error.timeout"] = "Gemini слишком долго загружался. Повторите попытку.",
     ["gemini.error.unavailable"] = "Gemini не ответил. Повторите попытку.",
   },
 }
@@ -252,8 +244,11 @@ local function egress_issue(code, message)
   if code == "auth_required" then
     return problem("auth", detail)
   end
-  if code == "risk_challenge" or code == "timeout" then
+  if code == "risk_challenge" then
     return problem("challenge", "Gemini held the browser request (" .. tostring(code) .. "): " .. detail)
+  end
+  if code == "timeout" then
+    return problem("timeout", "Gemini timed out loading the page: " .. detail)
   end
   if code == "model_limit" then
     return problem("model_limit", detail)
@@ -276,10 +271,78 @@ end
 -- Cookies and credentials
 -- ---------------------------------------------------------------------------
 
+local function extract_quoted_arg(text, start_index)
+  local pos = start_index
+  while pos <= #text and string.match(string.sub(text, pos, pos), "%s") do
+    pos = pos + 1
+  end
+  local quote = string.sub(text, pos, pos)
+  if quote == "'" or quote == '"' then
+    pos = pos + 1
+    local buf = {}
+    while pos <= #text do
+      local ch = string.sub(text, pos, pos)
+      if quote == '"' and ch == "\\" and pos < #text then
+        buf[#buf + 1] = string.sub(text, pos + 1, pos + 1)
+        pos = pos + 2
+      elseif ch == quote then
+        return table.concat(buf), pos + 1
+      else
+        buf[#buf + 1] = ch
+        pos = pos + 1
+      end
+    end
+    return table.concat(buf), pos
+  end
+  local value = string.match(string.sub(text, pos), "^([^%s]+)")
+  if value == nil then return nil, pos end
+  return value, pos + #value
+end
+
+local function extract_cookie_from_curl(raw)
+  local text = raw
+  -- Normalize Windows cmd "Copy as cURL (cmd)" continuations and caret escapes.
+  if string.match(string.lower(text), "^curl%.exe%s") or contains(text, '^"') then
+    text = string.gsub(text, "%^[ \t]*\r?\n", " ")
+    text = string.gsub(text, "%^([\"&%%^|<>])", "%1")
+  end
+  text = string.gsub(text, "\\[ \t]*\r?\n", " ")
+  local pos = 1
+  while pos <= #text do
+    local s, e, flag = string.find(text, "%s(%-%-?[%a-]+)%s+", pos)
+    if s == nil then break end
+    if flag == "-b" or flag == "--cookie" then
+      local value = extract_quoted_arg(text, e + 1)
+      if value ~= nil and value ~= "" then return value end
+    elseif flag == "-H" or flag == "--header" then
+      local value, next_pos = extract_quoted_arg(text, e + 1)
+      if value ~= nil and starts_with(string.lower(trim(value)), "cookie:") then
+        return trim(string.sub(trim(value), 8))
+      end
+      pos = math.max(e + 1, next_pos)
+    else
+      pos = e + 1
+    end
+  end
+  return nil
+end
+
+local function is_valid_cookie_name(name)
+  return name ~= "" and string.match(name, "^[!#$%%&'*+%-%.^_`|~0-9A-Za-z]+$") ~= nil
+end
+
 local function parse_cookie_header(raw)
   if type(raw) ~= "string" then return nil, "missing cookie header" end
   local cleaned = trim(raw)
-  if starts_with(string.lower(cleaned), "cookie:") then
+  if cleaned == "" then return nil, "missing cookie header" end
+  local lower_cleaned = string.lower(cleaned)
+  if string.match(lower_cleaned, "^curl%.exe%s") or string.match(lower_cleaned, "^curl%s") then
+    local extracted = extract_cookie_from_curl(cleaned)
+    if extracted == nil or trim(extracted) == "" then
+      return nil, "missing cookie header in curl command"
+    end
+    cleaned = trim(extracted)
+  elseif starts_with(lower_cleaned, "cookie:") then
     cleaned = trim(string.sub(cleaned, 8))
   end
   if cleaned == "" then return nil, "missing cookie header" end
@@ -302,7 +365,7 @@ local function parse_cookie_header(raw)
           psid = value
         elseif name == "__Secure-1PSIDTS" then
           psidts = value
-        elseif name ~= "" and value ~= "" and count < MAX_EXTRA_COOKIES then
+        elseif is_valid_cookie_name(name) and value ~= "" and count < MAX_EXTRA_COOKIES then
           if extras[name] == nil then count = count + 1 end
           extras[name] = value
         end
@@ -424,12 +487,14 @@ local function container_post(ctx, path, payload, options)
   return response, nil
 end
 
-local function verify_session(ctx, credential_id, account, fresh)
+local function verify_session(ctx, credential_id, account, fresh, discover_models)
   local saved = credential_id and not fresh and session_store(ctx):get(credential_id) or nil
   local saved_cookies = saved and (saved.cookies or saved.jar) or nil
   local response, issue = container_post(ctx, "/verify", {
     account = credential_id or account_key(account),
     cookies = cookies_list(account, saved_cookies),
+    fresh = fresh == true,
+    discover_models = discover_models ~= false,
   }, { timeout = EGRESS_TIMEOUT })
   if issue ~= nil then return nil, issue end
   local egress = response_egress_issue(response)
@@ -824,7 +889,7 @@ local function list_models(ctx, credential)
   end
   local account = normalize_account_data(credential.data)
   if account == nil then return {} end
-  local verified, issue = verify_session(ctx, credential.id, account, false)
+  local verified, issue = verify_session(ctx, credential.id, account, false, true)
   if verified == nil then error(call_error(issue)) end
   if verified.tier == "subscription" or verified.tier == "free" then
     credential:billing(verified.tier)
@@ -852,6 +917,7 @@ local FAILURE_KEYS = {
   invalid_credentials = "gemini.error.auth",
   blocked = "gemini.error.blocked",
   challenge = "gemini.error.blocked",
+  timeout = "gemini.error.timeout",
   unavailable = "gemini.error.unavailable",
 }
 
@@ -859,28 +925,19 @@ local sign_in_view = ui.view("sign_in", {
   init = function(_, props)
     local existing = props and props.credential and props.credential.data or nil
     return {
-      mode = "header",
       account_label = existing and existing.account_label or "",
     }
   end,
 
   render = function(view)
     local state = view.state
-    local mode = state.mode == "cookies" and "cookies" or "header"
     return ui.vstack {
       ui.when(state.problem ~= nil, ui.banner { t(state.problem or "gemini.error.unavailable"), tint = "danger" }),
       ui.when(state.detail ~= nil, ui.code { state.detail or "" }),
       ui.text { t"gemini.sign_in.subtitle", tint = "neutral" },
       ui.link { t"gemini.sign_in.open", url = APP_URL },
-      ui.segmented {
-        bind = "mode",
-        options = {
-          { "header", t"gemini.mode.header" },
-          { "cookies", t"gemini.mode.cookies" },
-        },
-      },
       ui.input { bind = "account_label", label = t"gemini.field.label", placeholder = "personal@gmail.com" },
-      ui.when(mode == "header", ui.vstack {
+      ui.vstack {
         gap = "tight",
         ui.text { t"gemini.hint.header", style = "caption", tint = "neutral" },
         ui.input {
@@ -892,13 +949,7 @@ local sign_in_view = ui.view("sign_in", {
           max_length = 65536,
           required = true,
         },
-      }),
-      ui.when(mode == "cookies", ui.vstack {
-        gap = "tight",
-        ui.text { t"gemini.hint.cookies", style = "caption", tint = "neutral" },
-        ui.secret { bind = "psid", label = t"gemini.field.psid", placeholder = "__Secure-1PSID", required = true },
-        ui.secret { bind = "psidts", label = t"gemini.field.psidts", placeholder = "__Secure-1PSIDTS" },
-      }),
+      },
       ui.button { t"gemini.sign_in.submit", style = "primary", on_click = "sign_in", busy = true },
     }
   end,
@@ -907,25 +958,18 @@ local sign_in_view = ui.view("sign_in", {
     sign_in = function(view, ctx)
       local state = view.state
       state.problem, state.detail = nil, nil
-      local account, parse_error
-      if state.mode == "cookies" then
-        account, parse_error = normalize_account_data({
-          psid = state.psid,
-          psidts = state.psidts,
-        })
-      else
-        local raw_header = state.cookie_header
-        state.cookie_header = nil
-        account, parse_error = parse_cookie_header(raw_header)
-      end
+      local raw_header = state.cookie_header
+      state.cookie_header = nil
+      local account, parse_error = parse_cookie_header(raw_header)
       if account == nil then
         state.problem = contains(parse_error or "", "line") and "gemini.error.invalid_cookie" or "gemini.error.missing_psid"
+        state.detail = parse_error
         return
       end
       local label = trim(state.account_label)
       if label ~= "" then account.account_label = label end
 
-      local verified, issue = verify_session(ctx, nil, account, true)
+      local verified, issue = verify_session(ctx, nil, account, true, false)
       if verified == nil then
         ctx.log:warn("account sign-in fails", { reason = issue.kind, detail = issue.message })
         state.problem = FAILURE_KEYS[issue.kind] or "gemini.error.unavailable"
@@ -950,7 +994,7 @@ local sign_in_view = ui.view("sign_in", {
 local function test_credential(ctx, credential)
   local account, err = normalize_account_data(credential.data)
   if account == nil then return "unhealthy", err end
-  local verified, issue = verify_session(ctx, credential.id, account, false)
+  local verified, issue = verify_session(ctx, credential.id, account, false, false)
   if verified ~= nil then return "healthy" end
   if issue.kind == "auth" or issue.kind == "invalid_credentials" then
     return "unhealthy", issue.message

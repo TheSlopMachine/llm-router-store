@@ -31,6 +31,71 @@ test.case("sign_in view verifies Cookie header through egress container", functi
   t:equal(view.saved_credential.psid, "psid-999999")
   t:equal(view.saved_credential.psidts, "ts-rotated")
   t:equal(view.saved_credential.extra_cookies.SAPISID, "sapi-1")
+  t:equal(t.http.calls[1].json.fresh, true)
+  t:equal(t.http.calls[1].json.discover_models, false)
+  t.http:expect_done()
+end)
+
+test.case("sign_in view parses Copy as cURL (cmd) with -b and ignores URL params", function(t)
+  local view = t:open_view("gemini-web", "sign_in")
+  view:set("cookie_header", table.concat({
+    'curl.exe ^"https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=ESY5D^&hl=ru^" ^',
+    '  -H ^"sec-ch-ua: ^\\^"Chromium^\\^";v=^\\^"136^\\^"^" ^',
+    '  -b ^"SID=sid-1; __Secure-1PSID=psid-cmd-1; __Secure-1PSIDTS=ts-cmd-1; SAPISID=sapi-cmd^" ^',
+    '  -H ^"x-same-domain: 1^"',
+  }, "\n"))
+  t.http:on("POST", VERIFY_URL):reply(200, { json = { signed_in = true, cookies = {} } })
+
+  view:click("sign_in")
+
+  t:equal(view.saved_credential.psid, "psid-cmd-1")
+  t:equal(view.saved_credential.psidts, "ts-cmd-1")
+  t:equal(view.saved_credential.extra_cookies.SID, "sid-1")
+  t:equal(view.saved_credential.extra_cookies.SAPISID, "sapi-cmd")
+  t:equal(view.saved_credential.extra_cookies.hl, nil)
+  t:equal(view.saved_credential.extra_cookies.rpcids, nil)
+  t.http:expect_done()
+end)
+
+test.case("sign_in view parses Copy as cURL (bash) with -H cookie header", function(t)
+  local view = t:open_view("gemini-web", "sign_in")
+  view:set("cookie_header", table.concat({
+    "curl 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=ESY5D' \\",
+    "  -H 'accept: */*' \\",
+    "  -H 'cookie: SID=sid-bash; __Secure-1PSID=psid-bash-1; __Secure-1PSIDTS=ts-bash-1'",
+  }, "\n"))
+  t.http:on("POST", VERIFY_URL):reply(200, { json = { signed_in = true, cookies = {} } })
+
+  view:click("sign_in")
+
+  t:equal(view.saved_credential.psid, "psid-bash-1")
+  t:equal(view.saved_credential.psidts, "ts-bash-1")
+  t:equal(view.saved_credential.extra_cookies.SID, "sid-bash")
+  t.http:expect_done()
+end)
+
+test.case("sign_in view rejects curl command without cookies", function(t)
+  local view = t:open_view("gemini-web", "sign_in")
+  view:set("cookie_header", 'curl.exe ^"https://gemini.google.com/app?__Secure-1PSID=fake^"')
+
+  view:click("sign_in")
+
+  t:equal(view.saved_credential, nil)
+  t:contains(view:text(), "missing cookie header in curl command")
+end)
+
+test.case("sign_in view reports timeout instead of network block", function(t)
+  local view = t:open_view("gemini-web", "sign_in")
+  view:set("cookie_header", "__Secure-1PSID=psid-timeout-1; SID=sid-1")
+  t.http:on("POST", VERIFY_URL):reply(504, {
+    headers = { ["x-egress-error"] = "timeout" },
+    json = { error = { code = "timeout", message = "Gemini prompt input did not appear" } },
+  })
+
+  view:click("sign_in")
+
+  t:equal(view.saved_credential, nil)
+  t:contains(view:text(), "too long to load")
   t.http:expect_done()
 end)
 
@@ -167,6 +232,7 @@ test.case("models_per_credential discovers unlocked models and updates billing t
   local billings = { [t:credential("free").billing] = true, [t:credential("pro").billing] = true }
   t:truthy(billings["free"])
   t:truthy(billings["subscription"])
+  t:equal(t.http.calls[1].json.discover_models, true)
   t.http:expect_done()
 end)
 
@@ -178,5 +244,6 @@ test.case("test_credential reports unhealthy on auth_required and healthy on sig
 
   t:equal(t:test_credential("a").status, "unhealthy")
   t:equal(t:test_credential("a").status, "healthy")
+  t:equal(t.http.calls[1].json.discover_models, false)
   t.http:expect_done()
 end)
