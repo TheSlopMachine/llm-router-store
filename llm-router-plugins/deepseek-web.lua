@@ -18,7 +18,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/deepseek-web",
   name = "DeepSeek Web",
-  version = "2.0.0",
+  version = "2.1.0",
   api = "3.0",
   description = "DeepSeek models via web chat.",
   license = "MIT",

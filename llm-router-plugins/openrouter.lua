@@ -11,7 +11,7 @@ local t = ui.t
 plugin.manifest {
   id = "llm-router/openrouter",
   name = "OpenRouter",
-  version = "3.0.0",
+  version = "3.1.0",
   api = "3.0",
   description = "Unified API across model providers.",
   hosts = { "openrouter.ai" },

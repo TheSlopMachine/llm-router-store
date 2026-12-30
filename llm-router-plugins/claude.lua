@@ -23,7 +23,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/claude",
   name = "Claude",
-  version = "2.0.2",
+  version = "2.1.0",
   api = "3.0",
   description = "Claude via API key or subscription.",
   license = "MIT",

@@ -13,7 +13,7 @@ local ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0
 plugin.manifest {
   id = "theslopmachine/groq",
   name = "Groq",
-  version = "7.0.0",
+  version = "7.1.0",
   api = "3.0",
   description = "Fast inference and audio API.",
   hosts = { "api.groq.com" },

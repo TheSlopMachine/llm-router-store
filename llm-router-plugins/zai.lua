@@ -12,7 +12,7 @@ local ICON = "https://z-cdn.chatglm.cn/z-ai/static/logo.svg"
 plugin.manifest {
   id = "theslopmachine/z-ai",
   name = "Z.ai",
-  version = "2.0.0",
+  version = "2.1.0",
   api = "3.0",
   description = "Zhipu GLM models via API.",
   hosts = { "api.z.ai" },

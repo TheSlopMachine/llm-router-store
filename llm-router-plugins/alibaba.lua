@@ -13,7 +13,7 @@ local ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgBAMAAACBVGfH
 plugin.manifest {
   id = "theslopmachine/alibaba-model-studio",
   name = "Alibaba Model Studio",
-  version = "2.0.0",
+  version = "2.1.0",
   api = "3.0",
   description = "Alibaba Cloud models via DashScope.",
   hosts = { "dashscope-intl.aliyuncs.com", "dashscope.aliyuncs.com" },

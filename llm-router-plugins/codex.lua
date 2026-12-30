@@ -16,7 +16,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/codex",
   name = "Codex",
-  version = "2.0.5",
+  version = "2.1.0",
   api = "3.0",
   description = "OpenAI models via your ChatGPT plan.",
   license = "MIT",

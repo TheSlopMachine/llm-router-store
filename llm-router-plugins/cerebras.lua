@@ -11,7 +11,7 @@ local ICON = "https://cdn.sanity.io/images/e4qjo92p/production/e7a55ae5ab7e2c4fd
 plugin.manifest {
   id = "theslopmachine/cerebras",
   name = "Cerebras",
-  version = "3.0.0",
+  version = "3.1.0",
   api = "3.0",
   description = "Fast cloud model inference.",
   hosts = { "api.cerebras.ai" },

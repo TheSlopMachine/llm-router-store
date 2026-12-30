@@ -14,7 +14,7 @@ local ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmH
 plugin.manifest {
   id = "theslopmachine/kiro-ai",
   name = "Kiro AI",
-  version = "7.0.0",
+  version = "7.1.0",
   api = "3.0",
   description = "AWS Kiro models via device login.",
   hosts = {

@@ -8,7 +8,7 @@ local errors = require("errors")
 plugin.manifest {
   id = "theslopmachine/mock-openai-server",
   name = "Mock OpenAI Server",
-  version = "2.0.0",
+  version = "2.1.0",
   api = "3.0",
   description = "Mock OpenAI API for testing.",
   license = "MIT",

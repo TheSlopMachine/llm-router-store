@@ -23,7 +23,7 @@ local HOSTS = { "*" }
 plugin.manifest {
   id = "theslopmachine/llama-cpp",
   name = "llama.cpp",
-  version = "1.0.9",
+  version = "1.1.0",
   api = "3.0",
   description = "Run local GGUF models.",
   license = "MIT",
