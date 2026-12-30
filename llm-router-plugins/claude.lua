@@ -393,6 +393,7 @@ credentials.label = function(data)
 end
 
 plugin.provider("claude", {
+  proxy = {},
   credentials = credentials,
 
   settings = {

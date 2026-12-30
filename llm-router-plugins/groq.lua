@@ -311,6 +311,7 @@ local function test_model(ctx, model)
 end
 
 local groq = openai.provider {
+  proxy = {},
   base_url = BASE_URL,
   serves = { "chat", "transcriptions", "speech" },
   cooldown = "model",

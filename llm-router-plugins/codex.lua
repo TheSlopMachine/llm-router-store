@@ -86,6 +86,7 @@ local credentials = bridge.credentials {
 credentials.billing = "subscription"
 
 plugin.provider("codex", {
+  proxy = {},
   credentials = credentials,
 
   models_per_credential = true,

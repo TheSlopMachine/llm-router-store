@@ -1055,6 +1055,7 @@ end
 -- ---------------------------------------------------------------------------
 
 plugin.provider("qwen-web", {
+  proxy = {},
   credentials = {
     { id = "sign_in", label = t"qwen.sign_in", view = sign_in_view, reauth = true },
     validate = function(_, data)

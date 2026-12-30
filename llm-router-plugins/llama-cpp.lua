@@ -2821,6 +2821,7 @@ store_view = ui.view("store", {
 })
 
 plugin.provider("llama-cpp", {
+  proxy = {},
   billing = "free",
   settings = {
     view = store_view,

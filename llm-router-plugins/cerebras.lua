@@ -169,6 +169,7 @@ local function list_models(ctx)
 end
 
 local cerebras = openai.provider {
+  proxy = {},
   base_url = BASE_URL,
   cooldown = "model",
   policy = POLICY,

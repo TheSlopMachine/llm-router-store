@@ -374,6 +374,7 @@ local videos = {
 }
 
 local openrouter = openai.provider {
+  proxy = {},
   base_url = BASE_URL,
   serves = { "chat", "embeddings", "transcriptions", "speech", "images" },
   policy = POLICY,

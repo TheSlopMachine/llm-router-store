@@ -348,6 +348,7 @@ local function test_model(ctx, model)
 end
 
 local alibaba = openai.provider {
+  proxy = {},
   base_url = base_of,
   serves = { "chat", "embeddings" },
   cooldown = "model",

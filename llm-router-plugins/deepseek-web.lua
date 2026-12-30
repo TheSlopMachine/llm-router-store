@@ -627,6 +627,7 @@ end
 -- ---------------------------------------------------------------------------
 
 plugin.provider("deepseek-web", {
+  proxy = {},
   credentials = {
     { id = "sign_in", label = t"deepseek.sign_in", view = sign_in, reauth = true },
     validate = function(_, data)

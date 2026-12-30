@@ -240,6 +240,7 @@ local function test_model(ctx, model)
 end
 
 local zai = openai.provider {
+  proxy = {},
   base_url = BASE_URL,
   cooldown = "model",
   policy = POLICY,

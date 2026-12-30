@@ -115,6 +115,7 @@ local function test_model(ctx, model)
 end
 
 plugin.provider("mock-openai-server", {
+  proxy = {},
   models = function(ctx)
     local cards = {}
     for _, entry in ipairs(send(ctx, "GET", "/v1/models", { timeout = "30s" }):json().data or {}) do

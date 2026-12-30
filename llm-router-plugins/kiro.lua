@@ -1266,6 +1266,7 @@ plugin.migrations {
 }
 
 plugin.provider("kiro", {
+  proxy = {},
   credentials = {
     { id = "device", label = t"kiro.device_login", view = device_login, reauth = true },
     ui.credential_form {
