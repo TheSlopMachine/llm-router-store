@@ -194,8 +194,6 @@ plugin.locales {
     ["llama.gated"] = "This repository is gated. Add a Hugging Face token.",
     ["llama.over"] = "Estimated RAM is above the server allocation.",
     ["llama.recreate"] = "This model is loaded. Saving recreates the server.",
-    ["llama.status.download"] = "Downloading model",
-    ["llama.status.load"] = "Loading model",
     ["llama.name"] = "Name",
     ["llama.quantization"] = "Quantization",
     ["llama.size"] = "Size",
@@ -373,8 +371,6 @@ plugin.locales {
     ["llama.gated"] = "Этот репозиторий закрыт. Добавьте токен Hugging Face.",
     ["llama.over"] = "Оценка RAM выше выделенного серверу объёма.",
     ["llama.recreate"] = "Модель загружена. Сохранение пересоздаст сервер.",
-    ["llama.status.download"] = "Скачивание модели",
-    ["llama.status.load"] = "Загрузка модели",
     ["llama.name"] = "Имя",
     ["llama.quantization"] = "Квантование",
     ["llama.size"] = "Размер",
@@ -1039,7 +1035,6 @@ end
 local function load_model(ctx, id)
   local model = find_model(ctx, id)
   if not model then error(errors.model_not_found("model not found")) end
-  ctx:status { text = t"llama.status.load", tint = "info", detail = model_label(model) }
   ctx.storage("server"):set("loading", id)
   local container = server(ctx, model)
   local _, failure = errors.try(function()
@@ -1048,7 +1043,6 @@ local function load_model(ctx, id)
   end)
   if failure then
     ctx.storage("server"):delete("loading")
-    ctx:status(nil)
     if errors.is(failure, "unavailable") or errors.is(failure, "docker") or errors.is(failure, "timeout") then
       load_failure(container, failure.message, ctx)
     end
@@ -1056,7 +1050,6 @@ local function load_model(ctx, id)
   end
   ctx.storage("server"):set("loaded", id)
   ctx.storage("server"):delete("loading")
-  ctx:status(nil)
   return container, model
 end
 
@@ -1899,7 +1892,6 @@ local function save_configure(view, ctx)
         start_server(ctx, model)
         ctx.storage("server"):set("loading", target_id)
         ctx.storage("server"):delete("loaded")
-        ctx:status { text = t"llama.status.load", tint = "info", detail = model_label(model) }
         reloaded = true
       end
     end)
@@ -2383,7 +2375,6 @@ store_view = ui.view("store", {
           view.state.download = nil
           view.state.download_pct = nil
           ctx.storage("downloads"):delete("job")
-          ctx:status(nil)
         else
           local job, job_state = nil, nil
           local _, job_failure = errors.try(function()
@@ -2395,7 +2386,6 @@ store_view = ui.view("store", {
             view.state.download = nil
             view.state.download_pct = nil
             ctx.storage("downloads"):delete("job")
-            ctx:status(nil)
             view:reload("library")
             view:reload("runtime")
           elseif type(job) == "table" then
@@ -2411,7 +2401,6 @@ store_view = ui.view("store", {
               view.state.download_pct = nil
               ctx.storage("downloads"):delete("job")
               if job.state == "error" then set_error(view, error_message(job.error, ctx)) end
-              ctx:status(nil)
               view:reload("library")
               view:reload("runtime")
             end
@@ -2424,7 +2413,6 @@ store_view = ui.view("store", {
           if not model then
             ctx.storage("server"):delete("loading")
             view.state.loading = nil
-            ctx:status(nil)
             view:reload("runtime")
           else
             local status, status_failure = errors.try(function()
@@ -2436,13 +2424,11 @@ store_view = ui.view("store", {
                 set_error(view, view:t("llama.error.load") .. " " .. log_excerpt(container, ctx))
                 ctx.storage("server"):delete("loading")
                 view.state.loading = nil
-                ctx:status(nil)
                 view:reload("runtime")
               elseif health_ok(container) then
                 ctx.storage("server"):set("loaded", view.state.loading)
                 ctx.storage("server"):delete("loading")
                 view.state.loading = nil
-                ctx:status(nil)
                 view:reload("library")
                 view:reload("runtime")
               end
@@ -2513,14 +2499,12 @@ store_view = ui.view("store", {
               ctx.storage("server"):delete("loaded")
               ctx.storage("server"):delete("loading")
               view.state.loading = nil
-              ctx:status(nil)
               return
             end
             start_server(ctx, model)
             ctx.storage("server"):set("loading", active)
             ctx.storage("server"):delete("loaded")
             view.state.loading = active
-            ctx:status { text = t"llama.status.load", tint = "info", detail = model_label(model) }
           end)
         end)
         if failure then fail_view(view, failure, nil, ctx) return end
@@ -2685,7 +2669,6 @@ store_view = ui.view("store", {
       state.job = job.id
       state.download_pct = 0
       ctx.storage("downloads"):set("job", job.id)
-      ctx:status { text = t"llama.status.download", tint = "info" }
       view:toast(view:t("llama.install.started"), "success")
     end,
     load = function(view, ctx, args)
@@ -2702,7 +2685,6 @@ store_view = ui.view("store", {
           ctx.storage("server"):delete("loaded")
           view.state.loading = args.id
           clear_error(view)
-          ctx:status { text = t"llama.status.load", tint = "info", detail = model_label(current) }
         end)
       end)
       if failure then fail_view(view, failure, nil, ctx) return end
@@ -2714,7 +2696,6 @@ store_view = ui.view("store", {
         ctx:lock("llama-load", "30s", function()
           stop_server(ctx)
           view.state.loading = nil
-          ctx:status(nil)
         end)
       end)
       if failure then fail_view(view, failure, nil, ctx) return end
@@ -2792,7 +2773,6 @@ store_view = ui.view("store", {
           if stored_loaded_id(ctx) == args.id or stored_loading_id(ctx) == args.id then
             stop_server(ctx)
             view.state.loading = nil
-            ctx:status(nil)
           end
           manager_json(ctx, "DELETE", "/models/" .. args.id)
         end)
@@ -2835,7 +2815,6 @@ store_view = ui.view("store", {
       view.state.job = job.id
       view.state.download_pct = 0
       ctx.storage("downloads"):set("job", job.id)
-      ctx:status { text = t"llama.status.download", tint = "info" }
       view:toast(view:t("llama.install.started"), "success")
     end,
   },
