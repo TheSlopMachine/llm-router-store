@@ -662,7 +662,7 @@ local function finish_answer(state, sink)
   local held = state.answer_hold or ""
   if not state.answer_flushed and held ~= "" then
     local trimmed = trim(held)
-    if state.usage == nil and string.match(trimmed, "^Tool .+ does not exists%.$") then
+    if string.match(trimmed, "^Tool .+ does not exists%.$") then
       state.issue = problem("server", "Qwen rejected a native tool call: " .. trimmed)
       return true
     end

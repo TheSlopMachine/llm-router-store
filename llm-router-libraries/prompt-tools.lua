@@ -253,9 +253,9 @@ function prompt_tools.format_messages(messages, tool_context, options)
     blocks[#blocks + 1] = "System:\nTools are disabled for this turn (tool_choice is none). Answer directly in plain text without calling tools or emitting tool-call JSON."
   elseif structured_tools then
     if tool_context.mode == "function" then
-      blocks[#blocks + 1] = 'Respond now by calling "' .. tool_context.forced_name .. '" using only the required JSON object format.'
+      blocks[#blocks + 1] = 'Respond now by calling "' .. tool_context.forced_name .. '" using only the required JSON object format (no built-in/native tool calls or XML <tool_call> tags).'
     else
-      blocks[#blocks + 1] = "Respond now using only the required JSON object format."
+      blocks[#blocks + 1] = "Respond now using only the required JSON object format (no built-in/native tool calls or XML <tool_call> tags)."
     end
   end
   return table.concat(blocks, "\n\n")

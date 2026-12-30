@@ -250,6 +250,33 @@ test.case("native tool rejection without usage returns upstream error", function
   t.http:expect_done()
 end)
 
+test.case("native tool rejection with zeroed usage returns upstream error", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("POST", AUTH):reply(200, { json = {
+    data = { access_token = TOKEN, refresh_token = "refresh-000000000000" },
+  } })
+  local events = qwen_stream_events({ "Tool ", "exec_command ", "does not exists." })
+  events[#events].data.usage = { input_tokens = 0, output_tokens = 0 }
+  t.http:on("POST", EGRESS)
+    :reply(200, { json = { data = { memory = { enable_memory = false, enable_history_memory = false } } } })
+    :reply(200, { json = { success = true, data = { id = "chat-1" } } })
+    :reply(200, { events = events })
+    :reply(202, { json = {} })
+
+  local failure = t:raises("upstream_error", function()
+    t:chat("qwen-web", {
+      model = "qwen3.7-plus",
+      stream = true,
+      tools = TOOLS,
+      tool_choice = "auto",
+      messages = { { role = "user", content = "hi" } },
+    })
+  end)
+
+  t:contains(failure.message, "Tool exec_command does not exists.")
+  t.http:expect_done()
+end)
+
 test.case("normal answer starting with Tool flushes intact", function(t)
   t:credentials { { id = "a", data = ACCOUNT } }
   t.http:on("POST", AUTH):reply(200, { json = {
