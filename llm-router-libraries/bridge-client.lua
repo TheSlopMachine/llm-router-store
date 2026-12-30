@@ -520,6 +520,7 @@ function client.new(options)
       context_window = entry.context_window,
       max_output_tokens = entry.max_tokens,
       input_modalities = entry.input_modalities,
+      output_modalities = entry.output_modalities,
       parameters = { "tools", "tool_choice" },
     }
     if type(entry.reasoning) == "table" and #(entry.reasoning.supported_efforts or {}) > 0 then

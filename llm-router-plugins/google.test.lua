@@ -108,7 +108,10 @@ test.case("models converts supported entries into router cards", function(t)
 
   t:equal(#models, 2)
   t:equal(models[1].name, "gemini-2.5-flash")
+  t:equal(models[1].output_modalities, { "text" })
   t:equal(models[2].name, "text-embedding-004")
+  t:equal(models[2].input_modalities, { "text" })
+  t:equal(models[2].output_modalities, { "embedding" })
   t.http:expect_done()
 end)
 

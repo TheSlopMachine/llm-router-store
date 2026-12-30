@@ -213,6 +213,7 @@ local function api_card(entry)
     context_window = entry.max_input_tokens,
     max_output_tokens = entry.max_tokens,
     input_modalities = { "text", "image", "file" },
+    output_modalities = { "text" },
     parameters = { "tools", "tool_choice", "max_tokens", "temperature", "top_p", "stop", "response_format", "reasoning_effort" },
     meter_group = meter_group(entry.id),
   }

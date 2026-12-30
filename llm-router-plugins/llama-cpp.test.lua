@@ -25,6 +25,8 @@ test.case("models lists the manager library", function(t)
   t:equal(#models, 1)
   t:equal(models[1].name, "tiny")
   t:equal(models[1].display_name, "tiny")
+  t:equal(models[1].input_modalities, { "text" })
+  t:equal(models[1].output_modalities, { "text" })
   t.http:expect_done()
 end)
 

@@ -177,6 +177,7 @@ local function card_of(id)
     context_window = spec.context,
     max_output_tokens = spec.output,
     input_modalities = spec.vision and { "text", "image" } or { "text" },
+    output_modalities = { "text" },
     parameters = parameters,
     reasoning = { efforts = { "max", "none" }, enabled_by_default = true },
     pricing = FREE[id] and { input = 0, output = 0 } or nil,

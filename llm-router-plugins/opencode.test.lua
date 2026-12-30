@@ -42,12 +42,20 @@ end)
 
 test.case("models fetches the free account listing", function(t)
   t.http:on("GET", BRIDGE .. "/accounts/free/models"):reply(200, { json = {
-    models = { { name = "opencode-free", display_name = "OpenCode Free", context_window = 128000 } },
+    models = { {
+      name = "opencode-free",
+      display_name = "OpenCode Free",
+      context_window = 128000,
+      input_modalities = { "text" },
+      output_modalities = { "text" },
+    } },
   } })
 
   local models = t:models("opencode")
 
   t:equal(#models, 1)
   t:equal(models[1].name, "opencode-free")
+  t:equal(models[1].input_modalities, { "text" })
+  t:equal(models[1].output_modalities, { "text" })
   t.http:expect_done()
 end)

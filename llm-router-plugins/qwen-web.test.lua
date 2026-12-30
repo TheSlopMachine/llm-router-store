@@ -25,6 +25,8 @@ test.case("models signs in and fetches the list through the egress container", f
   local models = t:models("qwen-web")
 
   t:truthy(#models >= 1)
+  t:equal(models[1].input_modalities, { "text" })
+  t:equal(models[1].output_modalities, { "text" })
   t:equal(t.http.calls[2].json.path, "/api/v2/models/")
   t.http:expect_done()
 end)

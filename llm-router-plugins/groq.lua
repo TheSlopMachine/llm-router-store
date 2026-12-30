@@ -167,10 +167,12 @@ local function card_of(entry)
     -- Groq documents translation only for whisper-large-v3, not Turbo.
     card.serves = entry.id == "whisper-large-v3" and { "transcriptions", "translations" } or { "transcriptions" }
     card.input_modalities = { "audio" }
+    card.output_modalities = { "text" }
     return card
   end
   if has(input, "text") and (has(output, "speech") or has(output, "audio")) then
     card.serves = { "speech" }
+    card.input_modalities = { "text" }
     card.output_modalities = { "audio" }
     return card
   end
@@ -190,6 +192,7 @@ local function card_of(entry)
   if tonumber(entry.context_window) and entry.context_window > 0 then card.context_window = entry.context_window end
   if tonumber(entry.max_completion_tokens) and entry.max_completion_tokens > 0 then card.max_output_tokens = entry.max_completion_tokens end
   card.input_modalities = has(input, "image") and { "text", "image" } or { "text" }
+  card.output_modalities = { "text" }
   -- Prompt Guard models are classifiers on chat completions: one user
   -- message and no streaming. The listing marks them only by name.
   if entry.id:find("prompt-guard", 1, true) then

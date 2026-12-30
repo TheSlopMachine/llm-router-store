@@ -1887,7 +1887,7 @@ local function card_of(entry)
     card.max_output_tokens = entry.outputTokenLimit
   end
   if embedding then
-    card.serves, card.input_modalities, card.parameters = { "embeddings" }, { "text" }, { "dimensions" }
+    card.serves, card.input_modalities, card.output_modalities, card.parameters = { "embeddings" }, { "text" }, { "embedding" }, { "dimensions" }
     return card
   end
   if is_tts_model(lower) then
@@ -1896,7 +1896,7 @@ local function card_of(entry)
     return card
   end
   if is_transcribe_model(lower) then
-    card.serves, card.input_modalities = { "transcriptions", "translations" }, { "audio" }
+    card.serves, card.input_modalities, card.output_modalities = { "transcriptions", "translations" }, { "audio" }, { "text" }
     card.parameters = { "temperature" }
     return card
   end

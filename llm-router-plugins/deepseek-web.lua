@@ -426,6 +426,7 @@ local function model_card(entry, search)
     context_window = entry.context_window,
     max_output_tokens = entry.max_tokens,
     input_modalities = { "text", "image", "file" },
+    output_modalities = { "text" },
     parameters = { "tools" },
     reasoning = { efforts = { "high", "none" }, default_effort = "high", enabled_by_default = true },
   }

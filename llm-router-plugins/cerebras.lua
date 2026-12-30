@@ -133,6 +133,7 @@ local function card_of(id, meta)
     description = type(meta.description) == "string" and meta.description or nil,
     parameters = parameters,
     input_modalities = capabilities.vision == true and { "text", "image" } or { "text" },
+    output_modalities = { "text" },
   }
   if tonumber(limits.max_context_length) then card.context_window = math.floor(limits.max_context_length) end
   if tonumber(limits.max_completion_tokens) then card.max_output_tokens = math.floor(limits.max_completion_tokens) end

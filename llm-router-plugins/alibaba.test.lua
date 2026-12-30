@@ -104,8 +104,12 @@ test.case("the catalog describes the keyed listing", function(t)
   for _, card in ipairs(t:models("alibaba")) do cards[card.name] = card end
 
   t:equal(cards["qwen-plus"].context_window, 131072)
+  t:equal(cards["qwen-plus"].input_modalities, { "text" })
+  t:equal(cards["qwen-plus"].output_modalities, { "text" })
   t:contains(cards["qwen-plus"].supported_parameters, "tools")
   t:contains(cards["text-embedding-v4"].endpoints, "embeddings")
+  t:equal(cards["text-embedding-v4"].input_modalities, { "text" })
+  t:equal(cards["text-embedding-v4"].output_modalities, { "embedding" })
   t:equal(cards["wanx-image"], nil)
   t:equal(cards["unknown-model"], nil)
 end)

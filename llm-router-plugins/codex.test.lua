@@ -66,13 +66,22 @@ end)
 test.case("models converts bridge cards", function(t)
   t:credentials { { id = "a", data = { account = "acct-1", email = "me@example.com" } } }
   t.http:on("GET", BRIDGE .. "/accounts/acct-1/models"):reply(200, { json = {
-    models = { { name = "gpt-5", display_name = "GPT-5", context_window = 200000, max_tokens = 16000 } },
+    models = { {
+      name = "gpt-5",
+      display_name = "GPT-5",
+      context_window = 200000,
+      max_tokens = 16000,
+      input_modalities = { "text", "image" },
+      output_modalities = { "text" },
+    } },
   } })
 
   local models = t:models("codex")
 
   t:equal(#models, 1)
   t:equal(models[1].name, "gpt-5")
+  t:equal(models[1].input_modalities, { "text", "image" })
+  t:equal(models[1].output_modalities, { "text" })
   t.http:expect_done()
 end)
 

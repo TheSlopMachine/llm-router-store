@@ -275,6 +275,8 @@ local function card_of(id, meta)
   }
   if capabilities.TR then
     card.serves = { "embeddings" }
+    card.input_modalities = { "text" }
+    card.output_modalities = { "embedding" }
     card.parameters = { "dimensions" }
     return card
   end
@@ -291,6 +293,7 @@ local function card_of(id, meta)
   if thinking then card.reasoning = reasoning_card(thinking) end
   -- Audio and video input of the omni models is not wired up: image only.
   card.input_modalities = set_of(modal.request_modality).Image and { "text", "image" } or { "text" }
+  card.output_modalities = { "text" }
   return card
 end
 

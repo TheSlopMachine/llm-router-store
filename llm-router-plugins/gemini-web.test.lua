@@ -161,6 +161,9 @@ test.case("models_per_credential discovers unlocked models and updates billing t
   local models = t:models("gemini-web")
 
   t:equal(#models, 3)
+  for _, model in ipairs(models) do
+    t:equal(model.output_modalities, { "text" })
+  end
   local billings = { [t:credential("free").billing] = true, [t:credential("pro").billing] = true }
   t:truthy(billings["free"])
   t:truthy(billings["subscription"])

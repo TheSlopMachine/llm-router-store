@@ -832,6 +832,7 @@ local function model_cards(entry)
     description = meta.short_description,
     context_window = meta.max_context_length,
     input_modalities = { "text" },
+    output_modalities = { "text" },
     parameters = { "tools", "tool_choice", "parallel_tool_calls" },
   }
   if capabilities.thinking == true then

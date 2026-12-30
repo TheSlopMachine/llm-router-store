@@ -194,7 +194,7 @@ local function cards_of(body)
       if type(name) ~= "string" or name == "" then
         name = id
       end
-      local card = { name = id, display_name = name, parameters = { "tools" }, input_modalities = { "text" } }
+      local card = { name = id, display_name = name, parameters = { "tools" }, input_modalities = { "text" }, output_modalities = { "text" } }
       local limits = item.tokenLimits
       if type(limits) == "table" then
         local input = tonumber(limits.maxInputTokens)
@@ -220,6 +220,7 @@ local function cards_of(body)
           max_output_tokens = card.max_output_tokens,
           parameters = { "tools" },
           input_modalities = card.input_modalities,
+          output_modalities = card.output_modalities,
           reasoning = { efforts = EFFORTS, default_effort = "high", enabled_by_default = true, mandatory = true },
         }
       end

@@ -89,6 +89,7 @@ test.case("free models join the listing after a probe", function(t)
   for _, card in ipairs(t:models("zai")) do
     names[#names + 1] = card.name
     prices[card.name] = card.pricing
+    t:equal(card.output_modalities, { "text" })
   end
 
   t:equal(names, { "glm-4.6", "glm-4.6v-flash", "glm-4.7-flash" })

@@ -2841,9 +2841,10 @@ plugin.provider("llama-cpp", {
           display_name = model_label(model),
           serves = model.embedding and { "embeddings" } or { "chat" },
           context_window = (model.runtime and model.runtime.ctx) or model.context_length,
+          input_modalities = model.vision and { "text", "image" } or { "text" },
+          output_modalities = model.embedding and { "embedding" } or { "text" },
           pricing = { input = 0, output = 0 },
         }
-        if model.vision then card.input_modalities = { "text", "image" } end
         cards[#cards + 1] = card
       end
     end

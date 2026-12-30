@@ -90,6 +90,7 @@ test.case("the listing becomes model cards", function(t)
   t:credentials { { id = "a", data = { api_key = "gsk_aaaaaaaaaaaaaaaaaaaa" } } }
   t.http:on("GET", BASE .. "/models"):reply(200, { json = { data = {
     { id = "whisper-large-v3", active = true, input_modalities = { "audio" }, output_modalities = { "text" } },
+    { id = "canopylabs/orpheus-v1-english", active = true, input_modalities = { "text" }, output_modalities = { "audio" } },
     { id = "llama-guard", active = false, input_modalities = { "text" }, output_modalities = { "text" } },
     { id = "qwen/qwen3-32b", active = true, input_modalities = { "text" }, output_modalities = { "text" },
       supported_features = { "tools", "reasoning" }, context_window = 131072 },
@@ -99,8 +100,14 @@ test.case("the listing becomes model cards", function(t)
   for _, card in ipairs(t:models("groq")) do cards[card.name or card.id] = card end
 
   t:truthy(cards["whisper-large-v3"], "whisper is listed")
+  t:equal(cards["whisper-large-v3"].input_modalities, { "audio" })
+  t:equal(cards["whisper-large-v3"].output_modalities, { "text" })
+  t:equal(cards["canopylabs/orpheus-v1-english"].input_modalities, { "text" })
+  t:equal(cards["canopylabs/orpheus-v1-english"].output_modalities, { "audio" })
   t:equal(cards["llama-guard"], nil)
   t:truthy(cards["qwen/qwen3-32b"], "qwen is listed")
+  t:equal(cards["qwen/qwen3-32b"].input_modalities, { "text" })
+  t:equal(cards["qwen/qwen3-32b"].output_modalities, { "text" })
 end)
 
 test.case("a model test reads the model metadata", function(t)

@@ -80,6 +80,8 @@ test.case("the public catalog describes the keyed listing", function(t)
 
   t:equal(cards["qwen-3-32b"].display_name, "Qwen 3 32B")
   t:equal(cards["qwen-3-32b"].context_window, 65536)
+  t:equal(cards["qwen-3-32b"].input_modalities, { "text" })
+  t:equal(cards["qwen-3-32b"].output_modalities, { "text" })
   t:truthy(cards["private-model"], "a model the catalog does not describe stays listed")
 end)
 
