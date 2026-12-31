@@ -12,6 +12,7 @@ local ui = require("ui")
 local errors = require("errors")
 local json = require("json")
 local encoding = require("encoding")
+local crypto = require("crypto")
 local time = require("time")
 local prompt_tools = require("theslopmachine/prompt-tools")
 local t = ui.t
@@ -19,7 +20,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/gemini-web",
   name = "Gemini Web",
-  version = "2.2.2",
+  version = "2.3.0",
   api = "3.0",
   description = "Gemini models via web chat.",
   license = "MIT",
@@ -44,7 +45,7 @@ plugin.manifest {
   },
   docker = {
     images = {
-      egress = "ghcr.io/theslopmachine/gemini-web-egress:v1.0.5@sha256:e222e6176227ab28bb4e33d1b65408937bf341e1fef193c6cf544ac6c7905699",
+      egress = "ghcr.io/theslopmachine/gemini-web-egress:v1.0.6@sha256:5963fb960214a2ae82c5ea5d5a5010e0dc0c60985ea90d4300a918b3c90954e4",
     },
     limits = { memory = "1536MiB", cpu = 2, pids = 2048, containers = 1 },
   },
@@ -94,6 +95,9 @@ local EGRESS_TIMEOUT = "3m"
 local STREAM_TIMEOUT = "15m"
 local CHAT_SESSION_TTL_SECONDS = 900
 local CHAT_SESSION_INDEX_KEY = "_active"
+-- Keep storage TTL longer than the 1d background refresh job so entries stay
+-- warm across the refresh boundary.
+local MODEL_CATALOG_TTL = "36h"
 local MAX_EXTRA_COOKIES = 64
 local MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
 local MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024
@@ -445,6 +449,20 @@ local function session_store(ctx)
   return ctx.storage("session")
 end
 
+local function model_catalog_store(ctx)
+  return ctx.storage("model_catalog")
+end
+
+local function psid_hash(account)
+  return crypto.sha256(account.psid, "hex")
+end
+
+local function clear_credential_caches(ctx, credential_id)
+  if credential_id == nil then return end
+  session_store(ctx):delete(credential_id)
+  model_catalog_store(ctx):delete(credential_id)
+end
+
 local function save_cookies(ctx, credential_id, cookies)
   if credential_id == nil or type(cookies) ~= "table" or #cookies == 0 then return end
   session_store(ctx):set(credential_id, { cookies = cookies, updated_at = now() })
@@ -509,16 +527,24 @@ local function verify_session(ctx, credential_id, account, fresh, discover_model
   local saved = credential_id and not fresh and session_store(ctx):get(credential_id) or nil
   local saved_cookies = saved and (saved.cookies or saved.jar) or nil
   local response, issue = container_post(ctx, "/verify", {
-    account = credential_id or account_key(account),
+    account = account_key(account),
     cookies = cookies_list(account, saved_cookies),
     fresh = fresh == true,
     discover_models = discover_models ~= false,
   }, { timeout = EGRESS_TIMEOUT }, true)
   if issue ~= nil then return nil, issue end
   local egress = response_egress_issue(response)
-  if egress ~= nil then return nil, egress end
+  if egress ~= nil then
+    if egress.kind == "auth" and credential_id ~= nil then
+      model_catalog_store(ctx):delete(credential_id)
+    end
+    return nil, egress
+  end
   local decoded = decode_json(response.body)
   if response.status ~= 200 or decoded == nil or decoded.signed_in ~= true then
+    if credential_id ~= nil then
+      model_catalog_store(ctx):delete(credential_id)
+    end
     return nil, problem("auth", "Gemini rejected these cookies")
   end
   if type(decoded.cookies) == "table" and credential_id ~= nil then
@@ -690,7 +716,7 @@ local function delete_chat(ctx, credential_id, account, conversation_id)
   if type(conversation_id) ~= "string" or conversation_id == "" then return end
   local saved = session_store(ctx):get(credential_id)
   local response, issue = container_post(ctx, "/delete", {
-    account = credential_id,
+    account = account_key(account),
     cookies = cookies_list(account, saved and saved.cookies or nil),
     conversation_id = conversation_id,
     detach = true,
@@ -717,7 +743,7 @@ local function run_completion(ctx, credential_id, account, model, request, tool_
   local spec = MODEL_SPEC_MAP[model]
 
   local payload = {
-    account = credential_id,
+    account = account_key(account),
     cookies = cookies_list(account, saved_cookies),
     prompt = prompt_tools.format_messages(messages, tool_context, { prefer_fenced_json = true }),
     model = spec and spec.egress_model or model,
@@ -840,6 +866,9 @@ local function serve(ctx, request, output, tool_context)
           error(call_error(issue))
         end
       elseif issue.kind == "model_limit" then
+        if contains(string.lower(issue.message or ""), "higher gemini plan") then
+          model_catalog_store(ctx):delete(credential.id)
+        end
         limited = limited + 1
         credential:observe("daily_model", { exhausted = true, model = model })
         ctx.log:info("model limit reached", { credential_id = credential.id, model = model })
@@ -901,20 +930,10 @@ local function card_for_id(id)
   }
 end
 
-local function list_models(ctx, credential)
-  if credential == nil then
-    return { card_for_id("gemini-auto") }
-  end
-  local account = normalize_account_data(credential.data)
-  if account == nil then return {} end
-  local verified, issue = verify_session(ctx, credential.id, account, false, true)
-  if verified == nil then error(call_error(issue)) end
-  if verified.tier == "subscription" or verified.tier == "free" then
-    credential:billing(verified.tier)
-  end
+local function cards_from_ids(model_ids)
   local cards = {}
   local seen = {}
-  for _, id in ipairs(verified.models or {}) do
+  for _, id in ipairs(model_ids or {}) do
     if type(id) == "string" and id ~= "" and not seen[id] then
       seen[id] = true
       cards[#cards + 1] = card_for_id(id)
@@ -924,6 +943,52 @@ local function list_models(ctx, credential)
     cards[1] = card_for_id("gemini-auto")
   end
   return cards
+end
+
+local function refresh_credential_models(ctx, credential, account)
+  local verified, issue = verify_session(ctx, credential.id, account, false, true)
+  if verified == nil then error(call_error(issue)) end
+  local tier = (verified.tier == "subscription" or verified.tier == "free") and verified.tier or nil
+  if tier ~= nil then
+    credential:billing(tier)
+  end
+  local model_ids = {}
+  local seen = {}
+  for _, id in ipairs(verified.models or {}) do
+    if type(id) == "string" and id ~= "" and not seen[id] then
+      seen[id] = true
+      model_ids[#model_ids + 1] = id
+    end
+  end
+  if #model_ids == 0 then
+    model_ids[1] = "gemini-auto"
+  end
+  model_catalog_store(ctx):set(credential.id, {
+    models = model_ids,
+    tier = tier,
+    psid_hash = psid_hash(account),
+    updated_at = now(),
+  }, MODEL_CATALOG_TTL)
+  return cards_from_ids(model_ids)
+end
+
+local function list_models(ctx, credential)
+  if credential == nil then
+    return { card_for_id("gemini-auto") }
+  end
+  local account = normalize_account_data(credential.data)
+  if account == nil then return {} end
+  local cached = model_catalog_store(ctx):get(credential.id)
+  if type(cached) == "table"
+    and type(cached.models) == "table"
+    and #cached.models > 0
+    and cached.psid_hash == psid_hash(account) then
+    if cached.tier == "subscription" or cached.tier == "free" then
+      credential:billing(cached.tier)
+    end
+    return cards_from_ids(cached.models)
+  end
+  return refresh_credential_models(ctx, credential, account)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1074,10 +1139,10 @@ plugin.provider("gemini-web", {
     label = account_label,
     billing = "free",
     on_update = function(ctx, credential)
-      session_store(ctx):delete(credential.id)
+      clear_credential_caches(ctx, credential.id)
     end,
     on_delete = function(ctx, credential)
-      session_store(ctx):delete(credential.id)
+      clear_credential_caches(ctx, credential.id)
     end,
   },
 
@@ -1103,6 +1168,25 @@ plugin.provider("gemini-web", {
   },
 
   jobs = {
+    refresh_models = {
+      every = "1d",
+      timeout = "5m",
+      run = function(ctx)
+        for _, credential in ipairs(ctx.credentials:all()) do
+          if credential.state == "active" then
+            local account = normalize_account_data(credential.data)
+            if account ~= nil then
+              local _, failure = errors.try(function()
+                refresh_credential_models(ctx, credential, account)
+              end)
+              if failure then
+                ctx.log:warn("model refresh fails", { credential_id = credential.id, detail = failure.message })
+              end
+            end
+          end
+        end
+      end,
+    },
     cleanup_chats = {
       every = "5m",
       timeout = "1m",

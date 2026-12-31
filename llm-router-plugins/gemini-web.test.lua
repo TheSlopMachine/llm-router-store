@@ -278,3 +278,59 @@ test.case("chat does not retry on early_eof transport failure", function(t)
   t:equal(#t.http.calls, 1)
   t.http:expect_done()
 end)
+
+test.case("models caches per credential and refresh_models job refreshes it", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("POST", VERIFY_URL)
+    :reply(200, { json = { signed_in = true, tier = "free", models = { "gemini-auto" }, cookies = {} } })
+    :reply(200, { json = { signed_in = true, tier = "subscription", models = { "gemini-auto", "gemini-helium", "gemini-neon" }, cookies = {} } })
+
+  local first = t:models("gemini-web")
+  t:equal(#first, 1)
+  t:equal(#t.http.calls, 1)
+
+  -- Second lookup reads from model_catalog storage without calling /verify again.
+  local second = t:models("gemini-web")
+  t:equal(#second, 1)
+  t:equal(#t.http.calls, 1)
+
+  -- Background refresh job bypasses cache and updates billing tier + models.
+  t:run_job("gemini-web", "refresh_models")
+  t:equal(#t.http.calls, 2)
+  t:equal(t:credential("a").billing, "subscription")
+  local third = t:models("gemini-web")
+  t:equal(#third, 3)
+  t:equal(#t.http.calls, 2)
+  t.http:expect_done()
+end)
+
+test.case("auth_required invalidates cached model catalog", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("POST", VERIFY_URL)
+    :reply(200, { json = { signed_in = true, tier = "subscription", models = { "gemini-auto", "gemini-neon" }, cookies = {} } })
+    :reply(401, { headers = { ["x-egress-error"] = "auth_required" }, json = { error = { code = "auth_required", message = "signed out" } } })
+    :reply(200, { json = { signed_in = true, tier = "free", models = { "gemini-auto" }, cookies = {} } })
+
+  t:equal(#t:models("gemini-web"), 2)
+  t:equal(t:test_credential("a").status, "unhealthy")
+  local refreshed = t:models("gemini-web")
+  t:equal(#refreshed, 1)
+  t:equal(t:credential("a").billing, "free")
+  t.http:expect_done()
+end)
+
+test.case("sign_in uses account_key matching post-save calls", function(t)
+  local view = t:open_view("gemini-web", "sign_in")
+  view:set("cookie_header", "__Secure-1PSID=psid-same-key-999999; __Secure-1PSIDTS=ts-1")
+  t.http:on("POST", VERIFY_URL)
+    :reply(200, { json = { signed_in = true, cookies = {} } })
+    :reply(200, { json = { signed_in = true, tier = "free", models = { "gemini-auto" }, cookies = {} } })
+
+  view:click("sign_in")
+  local sign_in_account = t.http.calls[1].json.account
+  t:equal(t.http.calls[1].json.discover_models, false)
+
+  t:models("gemini-web")
+  t:equal(t.http.calls[2].json.account, sign_in_account)
+  t.http:expect_done()
+end)
