@@ -19,7 +19,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/gemini-web",
   name = "Gemini Web",
-  version = "2.2.1",
+  version = "2.2.2",
   api = "3.0",
   description = "Gemini models via web chat.",
   license = "MIT",
@@ -469,13 +469,31 @@ local function server(ctx)
   })
 end
 
-local function container_post(ctx, path, payload, options)
+local RETRYABLE_TRANSPORT_REASONS = {
+  early_eof = true,
+  unexpected_eof = true,
+  connection_reset = true,
+  broken_pipe = true,
+  connection_refused = true,
+}
+
+local function is_retryable_container_failure(failure, retry_disconnect)
+  if failure == nil then return false end
+  if errors.is(failure, "docker") and (failure.reason == "not_running" or failure.reason == "not_found") then
+    return true
+  end
+  return retry_disconnect == true
+    and errors.is(failure, "transport")
+    and RETRYABLE_TRANSPORT_REASONS[failure.reason] == true
+end
+
+local function container_post(ctx, path, payload, options, retry_disconnect)
   local container = server(ctx)
   options.json = payload
   local response, failure = errors.try(function()
     return container:http(PORT):post(path, options)
   end)
-  if failure and errors.is(failure, "docker") and (failure.reason == "not_running" or failure.reason == "not_found") then
+  if is_retryable_container_failure(failure, retry_disconnect) then
     response, failure = errors.try(function()
       container:up { port = PORT, timeout = "60s" }
       return container:http(PORT):post(path, options)
@@ -495,7 +513,7 @@ local function verify_session(ctx, credential_id, account, fresh, discover_model
     cookies = cookies_list(account, saved_cookies),
     fresh = fresh == true,
     discover_models = discover_models ~= false,
-  }, { timeout = EGRESS_TIMEOUT })
+  }, { timeout = EGRESS_TIMEOUT }, true)
   if issue ~= nil then return nil, issue end
   local egress = response_egress_issue(response)
   if egress ~= nil then return nil, egress end
@@ -676,7 +694,7 @@ local function delete_chat(ctx, credential_id, account, conversation_id)
     cookies = cookies_list(account, saved and saved.cookies or nil),
     conversation_id = conversation_id,
     detach = true,
-  }, { timeout = "15s" })
+  }, { timeout = "15s" }, true)
   if issue ~= nil or response.status ~= 202 then
     ctx.log:warn("chat not deleted", {
       status = response and response.status or nil,

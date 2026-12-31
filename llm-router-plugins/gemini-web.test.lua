@@ -247,3 +247,34 @@ test.case("test_credential reports unhealthy on auth_required and healthy on sig
   t:equal(t.http.calls[1].json.discover_models, false)
   t.http:expect_done()
 end)
+
+test.case("sign_in retries once on early_eof transport failure", function(t)
+  -- Warm up the container so the first /verify call reaches the running container and hits early_eof.
+  local warmup = t:open_view("gemini-web", "sign_in")
+  warmup:set("cookie_header", "__Secure-1PSID=psid-warm-1; __Secure-1PSIDTS=ts-warm-1")
+  t.http:on("POST", VERIFY_URL)
+    :reply(200, { json = { signed_in = true, cookies = {} } })
+    :fail("early_eof")
+    :reply(200, { json = { signed_in = true, cookies = {} } })
+  warmup:click("sign_in")
+
+  local view = t:open_view("gemini-web", "sign_in")
+  view:set("cookie_header", "__Secure-1PSID=psid-eof-1; __Secure-1PSIDTS=ts-eof-1")
+  view:click("sign_in")
+
+  t:equal(view.saved_credential.psid, "psid-eof-1")
+  t:equal(#t.http.calls, 3)
+  t.http:expect_done()
+end)
+
+test.case("chat does not retry on early_eof transport failure", function(t)
+  t:credentials { { id = "a", data = ACCOUNT } }
+  t.http:on("POST", CHAT_URL):fail("early_eof")
+
+  t:raises("upstream_error", function()
+    t:chat("gemini-web", { model = "gemini-auto", messages = { { role = "user", content = "hi" } } })
+  end)
+
+  t:equal(#t.http.calls, 1)
+  t.http:expect_done()
+end)
