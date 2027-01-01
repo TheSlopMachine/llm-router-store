@@ -33,7 +33,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/qwen-web",
   name = "Qwen Web",
-  version = "2.2.0",
+  version = "2.3.0",
   api = "3.2",
   description = "Qwen models via web chat.",
   license = "MIT",

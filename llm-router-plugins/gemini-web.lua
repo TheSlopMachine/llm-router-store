@@ -20,7 +20,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/gemini-web",
   name = "Gemini Web",
-  version = "2.3.0",
+  version = "2.4.0",
   api = "3.2",
   description = "Gemini models via web chat.",
   license = "MIT",

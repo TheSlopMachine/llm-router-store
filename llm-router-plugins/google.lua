@@ -15,7 +15,7 @@ local t = ui.t
 plugin.manifest {
   id = "theslopmachine/google-ai-studio",
   name = "Google AI Studio",
-  version = "8.0.1",
+  version = "8.1.0",
   api = "3.2",
   description = "Gemini models via API.",
   hosts = { "generativelanguage.googleapis.com" },
