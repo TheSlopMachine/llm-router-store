@@ -15,7 +15,7 @@ plugin.manifest {
   id = "theslopmachine/kiro-ai",
   name = "Kiro AI",
   version = "7.1.0",
-  api = "3.0",
+  api = "3.2",
   description = "AWS Kiro models via device login.",
   hosts = {
     "codewhisperer.us-east-1.amazonaws.com",
@@ -1189,7 +1189,7 @@ end
 -- an account. Unhealthy needs every account to miss it.
 local function test_model(ctx, model)
   if model.family ~= "chat" then
-    return "unknown", "no probe for " .. tostring(model.family)
+    return "skipped", "no probe for " .. tostring(model.family)
   end
   local tried, missing, limited, unknown = 0, 0, false, nil
   for _, credential in ipairs(ctx.credentials:usable()) do

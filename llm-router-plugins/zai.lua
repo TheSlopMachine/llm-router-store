@@ -13,7 +13,7 @@ plugin.manifest {
   id = "theslopmachine/z-ai",
   name = "Z.ai",
   version = "2.1.0",
-  api = "3.0",
+  api = "3.2",
   description = "Zhipu GLM models via API.",
   hosts = { "api.z.ai" },
   icon = ICON,
@@ -227,7 +227,7 @@ end
 -- Zero generation spend: an empty prompt tells a missing model from an
 -- existing one. Balance for a paid model shows only at generation.
 local function test_model(ctx, model)
-  if model.family ~= "chat" then return "unknown", "no probe for " .. tostring(model.family) end
+  if model.family ~= "chat" then return "skipped", "no probe for " .. tostring(model.family) end
   local tried, missing = 0, 0
   for _, credential in ipairs(ctx.credentials:usable()) do
     tried = tried + 1

@@ -14,7 +14,7 @@ plugin.manifest {
   id = "theslopmachine/alibaba-model-studio",
   name = "Alibaba Model Studio",
   version = "2.1.0",
-  api = "3.0",
+  api = "3.2",
   description = "Alibaba Cloud models via DashScope.",
   hosts = { "dashscope-intl.aliyuncs.com", "dashscope.aliyuncs.com" },
   icon = ICON,
@@ -334,7 +334,7 @@ end
 
 local function test_model(ctx, model)
   if model.family ~= "chat" and model.family ~= "embeddings" then
-    return "unknown", "no probe for " .. tostring(model.family)
+    return "skipped", "no probe for " .. tostring(model.family)
   end
   local unknown = nil
   for _, credential in ipairs(ctx.credentials:usable()) do

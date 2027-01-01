@@ -34,7 +34,7 @@ plugin.manifest {
   id = "theslopmachine/qwen-web",
   name = "Qwen Web",
   version = "2.2.0",
-  api = "3.1",
+  api = "3.2",
   description = "Qwen models via web chat.",
   license = "MIT",
   icon = "https://chat.qwen.ai/static/favicon.png",
@@ -1748,7 +1748,7 @@ end
 
 local function test_model(ctx, model)
   if model.family ~= "chat" then
-    return "unknown", "no probe for " .. tostring(model.family)
+    return "skipped", "no probe for " .. tostring(model.family)
   end
   local content = {}
   local output = {

@@ -523,3 +523,13 @@ test.case("test_model sends image probe when input is image", function(t)
   t:contains(t.http.calls[7].json.body, '"file_class":"vision"')
   t.http:expect_done()
 end)
+
+test.case("test_model reports skipped for image and video models", function(t)
+  local image_result = t:test_model("qwen-web", "qwen-image-3.0", "images")
+  t:equal(image_result.status, "skipped")
+  t:contains(image_result.message, "no probe for images")
+
+  local video_result = t:test_model("qwen-web", "happywan", "videos")
+  t:equal(video_result.status, "skipped")
+  t:contains(video_result.message, "no probe for videos")
+end)

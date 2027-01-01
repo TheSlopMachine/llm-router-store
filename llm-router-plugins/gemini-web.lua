@@ -21,7 +21,7 @@ plugin.manifest {
   id = "theslopmachine/gemini-web",
   name = "Gemini Web",
   version = "2.3.0",
-  api = "3.0",
+  api = "3.2",
   description = "Gemini models via web chat.",
   license = "MIT",
   icon = "https://www.gstatic.com/lamda/images/gemini_sparkle_4g_512_lt_f94943af3be039176192d.png",
@@ -1090,7 +1090,7 @@ end
 
 local function test_model(ctx, model)
   if model.family ~= "chat" then
-    return "unknown", "no probe for " .. tostring(model.family)
+    return "skipped", "no probe for " .. tostring(model.family)
   end
   local prompt = model.input == "image"
     and { { type = "text", text = "Describe this image in one word." }, { type = "image_url", image_url = { url = PROBE_PNG_DATA_URL } } }

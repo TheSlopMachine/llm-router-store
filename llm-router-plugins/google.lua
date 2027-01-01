@@ -16,7 +16,7 @@ plugin.manifest {
   id = "theslopmachine/google-ai-studio",
   name = "Google AI Studio",
   version = "8.0.1",
-  api = "3.0",
+  api = "3.2",
   description = "Gemini models via API.",
   hosts = { "generativelanguage.googleapis.com" },
   icon = "https://www.gstatic.com/lamda/images/favicon_v1_150160cddff7f294ce30.svg",
@@ -2035,7 +2035,7 @@ local UNHEALTHY_KINDS = {
 local function test_model(ctx, model)
   local name = bare_model(model.name)
   if family_mismatch(model.family, name) then
-    return "unknown", "no probe for " .. tostring(model.family) .. " on this model"
+    return "skipped", "no probe for " .. tostring(model.family) .. " on this model"
   end
   local url, payload = probe_request(model.family, name)
   local seen = {}

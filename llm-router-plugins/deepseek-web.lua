@@ -19,7 +19,7 @@ plugin.manifest {
   id = "theslopmachine/deepseek-web",
   name = "DeepSeek Web",
   version = "2.1.0",
-  api = "3.0",
+  api = "3.2",
   description = "DeepSeek models via web chat.",
   license = "MIT",
   hosts = { "chat.deepseek.com", "fe-static.deepseek.com", "hif-leim.deepseek.com", "hif-dliq.deepseek.com" },
@@ -593,7 +593,7 @@ end
 
 local function test_model(ctx, model)
   if model.family ~= "chat" then
-    return "unknown", "no probe for " .. tostring(model.family)
+    return "skipped", "no probe for " .. tostring(model.family)
   end
   local payload = chat_payload {
     model = model.name,
