@@ -263,3 +263,20 @@ test.case("tool result images forward on userInputMessage.images", function(t)
   t:contains(current.userInputMessageContext.toolResults[1].content[1].text, "attached")
   t.http:expect_done()
 end)
+
+test.case("models_per_credential merges catalogs across accounts", function(t)
+  local second = {}
+  for key, value in pairs(ACCOUNT) do second[key] = value end
+  second.access_token = "aoa-second-access-token-000000"
+  t:credentials { { id = "a", data = ACCOUNT }, { id = "b", data = second } }
+  t.http:on("GET", CATALOG)
+    :reply(200, { json = { models = { { modelId = "claude-sonnet-4.5", modelName = "Sonnet" } } } })
+    :reply(200, { json = { models = { { modelId = "claude-sonnet-4.5", modelName = "Sonnet" }, { modelId = "glm-5", modelName = "GLM 5" } } } })
+
+  local models = t:models("kiro")
+
+  t:equal(#models, 2)
+  t:equal(models[1].name, "claude-sonnet-4.5")
+  t:equal(models[2].name, "glm-5")
+  t.http:expect_done()
+end)

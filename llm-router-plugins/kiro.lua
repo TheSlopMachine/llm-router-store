@@ -374,21 +374,16 @@ local function account_catalog(ctx, credential)
   return nil, last_status, detail
 end
 
-local function list_models(ctx)
-  local usable = ctx.credentials:usable()
-  for _, credential in ipairs(usable) do
-    if (credential.data.access_token or "") ~= "" then
-      local cards, status, detail = account_catalog(ctx, credential)
-      if cards then
-        return cards
-      end
-      ctx.log:warn("model listing fails", { credential_id = credential.id, status = status, detail = detail })
-    end
-  end
-  if #usable == 0 then
+local function list_models(ctx, credential)
+  if (credential.data.access_token or "") == "" then
     return {}
   end
-  error(errors.upstream("Kiro model discovery failed on every account and region"))
+  local cards, status, detail = account_catalog(ctx, credential)
+  if cards then
+    return cards
+  end
+  ctx.log:warn("model listing fails", { credential_id = credential.id, status = status, detail = detail })
+  error(errors.upstream("Kiro model discovery failed: " .. tostring(status or detail)))
 end
 
 -- ---------------------------------------------------------------------------
@@ -1301,6 +1296,7 @@ plugin.provider("kiro", {
     },
   },
 
+  models_per_credential = true,
   models = list_models,
   chat = chat,
   test_credential = test_credential,
