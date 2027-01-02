@@ -63,14 +63,20 @@ local function upstream_code(response)
   return type(parsed) == "table" and type(parsed.error) == "table" and parsed.error.code or nil
 end
 
+-- Only free keys are told to upgrade.
+local function mark_free_tier(response, try)
+  if string.lower(response.body or ""):find("upgrade to dev tier", 1, true) then
+    try.credential:billing("free")
+  end
+end
+
 -- A daily request limit is the "requests" meter: x-ratelimit-*-requests
 -- always count per day. Every other 429 (tokens per minute or day) cools
 -- the key for this model only.
 local function rate_limited(response, try)
   local body = string.lower(response.body or "")
   local daily = body:find("per day", 1, true) ~= nil or body:find("daily", 1, true) ~= nil
-  -- Only free keys are told to upgrade.
-  if body:find("upgrade to dev tier", 1, true) then try.credential:billing("free") end
+  mark_free_tier(response, try)
   local wait = seconds_of(response:header("retry-after"))
     or seconds_of((response.body or ""):match("try again in ([%d%.hms]+)"))
     or seconds_of(response:header(daily and "x-ratelimit-reset-requests" or "x-ratelimit-reset-tokens"))
@@ -94,8 +100,18 @@ local function terms_or(default)
 end
 
 local POLICY = attempt.policy {
-  [400] = terms_or(function(response, try) return try:fail(errors.from_response(response)) end),
+  -- Monthly spend limits exist only on paid plans.
+  [400] = terms_or(function(response, try)
+    if upstream_code(response) == "blocked_api_access" then
+      try.credential:billing("metered")
+    end
+    return try:fail(errors.from_response(response))
+  end),
   [403] = terms_or(function(response, try) return try:next_proxy() end),
+  [413] = function(response, try)
+    mark_free_tier(response, try)
+    return try:fail(errors.from_response(response))
+  end,
   [429] = rate_limited,
   -- Capacity (flex 498, overload 503) belongs to the backend, not the key.
   [498] = "upstream_fault",

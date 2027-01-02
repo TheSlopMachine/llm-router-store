@@ -118,3 +118,19 @@ test.case("a model test reads the model metadata", function(t)
   t.http:on("GET", BASE .. "/models/gone"):reply(404, { json = { error = { message = "not found" } } })
   t:equal(t:test_model("groq", "gone").status, "unhealthy")
 end)
+
+test.case("413 upgrade prompt marks the key as free", function(t)
+  t:credentials { { id = "free", data = { api_key = "gsk_aaaaaaaaaaaaaaaaaaaa" } } }
+  t.http:on("POST", BASE .. "/chat/completions")
+    :reply(413, { json = { error = { message = "Request too large. Need more tokens? Upgrade to Dev Tier." } } })
+  t:raises("invalid_request_error", function() t:chat("groq", hello()) end)
+  t:equal(t:credential("free").billing, "free")
+end)
+
+test.case("blocked_api_access spend limit marks the key as metered", function(t)
+  t:credentials { { id = "paid", data = { api_key = "gsk_bbbbbbbbbbbbbbbbbbbb" } } }
+  t.http:on("POST", BASE .. "/chat/completions")
+    :reply(400, { json = { error = { code = "blocked_api_access", message = "spend limit reached" } } })
+  t:raises("invalid_request_error", function() t:chat("groq", hello()) end)
+  t:equal(t:credential("paid").billing, "metered")
+end)

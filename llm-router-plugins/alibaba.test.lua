@@ -73,6 +73,7 @@ test.case("arrears close the key for every model", function(t)
   local block = t:credential("a"):blocked()
   t:equal(block.reason, "account in arrears")
   t:equal(block.model, nil)
+  t:equal(t:credential("a").billing, "metered")
 end)
 
 test.case("a spent free quota closes the key for the model", function(t)

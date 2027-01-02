@@ -88,6 +88,7 @@ local function classify(response, try)
   end
   local refused = status == 400 or status == 403 or status == 429
   if status == 402 or ((status == 400 or status == 403) and (contains(code, "arrearage") or contains(message, "good standing", "overdue", "arrear"))) then
+    try.credential:billing("metered")
     -- Arrears close every model until a person tops up.
     return try:cool(nil, { scope = "credential", reason = "account in arrears", error = errors.payment("Alibaba Model Studio key has no credit left: " .. message) })
   end
